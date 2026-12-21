@@ -1,0 +1,35 @@
+# Copy this file to config.yaml and adjust. Every line is optional except sheet_id,
+# which `outreach init-sheet` fills in for you.
+
+sheet_id: ""
+
+# Where CLEAN YES and NEEDS YOU alerts go. Empty = the Gmail account that sends.
+alert_email: ""
+
+# Sending pace
+timezone: "Asia/Kolkata"
+send_window_start: 10      # send only from 10 AM...
+send_window_end: 18        # ...until 6 PM
+daily_send_limit: 15       # first emails + follow-ups per day
+min_gap_minutes: 20        # random gap between two emails
+max_gap_minutes: 40
+followup_days: [4, 9]      # follow-ups this many days after the first email
+
+# Finding people
+queries_per_niche: 15      # Google searches per niche
+shortlist_size: 15         # people per niche shown in the Sheet for approval
+min_fit_score: 60          # lower scores never reach the Sheet
+max_pages_per_person: 3    # pages the AI may open while vetting one person
+
+# Replies
+reply_check_minutes: 10
+confidence_threshold: 0.85 # below this, the AI never replies on its own
+max_auto_replies_per_person: 3
+
+# AI models (change only if Google or Anthropic rename them)
+claude_model: "claude-haiku-5-5"
+gemini_model: "gemini-3.5-flash-lite"
+
+# Optional phone alerts through a Telegram bot (leave empty for the pilot)
+telegram_bot_token: ""
+telegram_chat_id: ""

@@ -1,0 +1,359 @@
+"""
+Offline tests: fake Gmail and fake Claude, a real (temporary) database.
+Run with:  pytest
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from outreach.alerts import Alerter
+from outreach.config import Settings
+from outreach.db import Database, now_iso
+from outreach.emailing import Sender, SetupIncomplete, check_setup, render
+from outreach.finding import _save_found, _sources_for, name_key
+from outreach.gmail import _body_text, strip_quoted
+from outreach.llm import SearchResult, SearchSource, extract_json
+from outreach.replies import ReplyHandler, decide
+from outreach.vetting import normalise_page_text
+
+from .fakes import FACTS, ME, TEMPLATES, FakeClaude, FakeGmail, classification
+
+GUEST = "guest@iit.ac.in"
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def settings(tmp_path):
+    return Settings(base_dir=tmp_path)
+
+
+@pytest.fixture
+def db(tmp_path):
+    return Database(tmp_path / "test.db")
+
+
+def add_person(db, email=GUEST, stage="approved", **fields):
+    cid = db.upsert_campaign("Indian history", {"Niche": "Indian history"})
+    db.execute(
+        "INSERT INTO people (campaign_id, name, name_key, stage, email, email_verified, greeting_name, "
+        "personal_line, fit_score, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'Dr. Rao', "
+        "'Your book on the Cholas was superb.', 80, ?)",
+        (cid, fields.pop("name", "Dr. A. Rao"), fields.pop("key", "a rao"), stage, email, now_iso()))
+    pid = db.one("SELECT MAX(id) AS id FROM people")["id"]
+    if fields:
+        db.update_person(pid, **fields)
+    return pid
+
+
+def emailed_person(db, settings, gmail):
+    """A person who has received the first email."""
+    pid = add_person(db)
+    Sender(settings, db, gmail).send_first(db.person(pid), "first", FACTS, TEMPLATES)
+    return pid
+
+
+def handler(settings, db, gmail, claude):
+    sender = Sender(settings, db, gmail)
+    return ReplyHandler(settings, db, gmail, claude, sender, Alerter(settings, db, gmail))
+
+
+def alerts(gmail):
+    return gmail.sent_to(ME)
+
+
+# ---------------------------------------------------------------------------
+# Reply rules (pure code)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("category,conf,expected,alert", [
+    ("yes", 0.95, "holding_yes", True),
+    ("call_request", 0.9, "holding_yes", True),
+    ("yes", 0.6, "alert_yes", True),  # unsure yes: alert, send nothing
+    ("question", 0.95, "answer", False),
+    ("question", 0.5, "needs_you", True),
+    ("no", 0.9, "no", False),
+    ("opt_out", 0.9, "opt_out", False),
+    ("later", 0.9, "later", False),
+    ("referral", 0.9, "referral", False),
+    ("out_of_office", 0.99, "out_of_office", False),
+    ("other", 0.99, "needs_you", True),
+])
+def test_decide(category, conf, expected, alert):
+    action = decide(category, conf, threshold=0.85, auto_replies_sent=0, max_auto_replies=3,
+                    had_later_before=False)
+    assert action.kind == expected
+    assert action.alert == alert
+
+
+def test_decide_limits():
+    assert decide("question", 0.95, threshold=0.85, auto_replies_sent=3, max_auto_replies=3,
+                  had_later_before=False).kind == "needs_you"
+    assert decide("later", 0.95, threshold=0.85, auto_replies_sent=0, max_auto_replies=3,
+                  had_later_before=True).kind == "needs_you"
+    # A yes is always flagged, even after many replies, but no holding reply is sent.
+    assert decide("yes", 0.99, threshold=0.85, auto_replies_sent=3, max_auto_replies=3,
+                  had_later_before=False).kind == "alert_yes"
+
+
+# ---------------------------------------------------------------------------
+# Finding and vetting helpers
+# ---------------------------------------------------------------------------
+def test_name_key_merges_titles():
+    assert name_key("Dr. A. Sharma") == name_key("A Sharma")
+    assert name_key("Lt Gen (Retd) Vinod Kumar") == "vinod kumar"
+
+
+def test_duplicates_are_merged(db):
+    cid = db.upsert_campaign("Politics", {})
+    assert _save_found(db, cid, {"name": "Dr. Meera Iyer"}, ["https://a"])
+    assert not _save_found(db, cid, {"name": "Meera Iyer"}, ["https://b"])
+    row = db.one("SELECT * FROM people")
+    assert json.loads(row["source_urls_json"]) == ["https://a", "https://b"]
+
+
+def test_sources_linked_by_surname():
+    result = SearchResult(text="", sources=[SearchSource("https://x"), SearchSource("https://y")],
+                          supports=[("Meera Iyer teaches at JNU", [1]), ("Other person", [0])])
+    assert _sources_for("Meera Iyer", result) == ["https://y"]
+    assert _sources_for("Nobody Here", result) == ["https://x", "https://y"]
+
+
+def test_hidden_emails_are_recognised():
+    page = "Contact: rao [at] iitm [dot] ac [dot] in or a.rao(at)gmail.com"
+    text = normalise_page_text(page)
+    assert "rao@iitm.ac.in" in text
+    assert "a.rao@gmail.com" in text
+
+
+def test_extract_json_from_chatty_text():
+    assert extract_json('Here you go:\n```json\n[{"name": "X"}]\n```') == [{"name": "X"}]
+
+
+# ---------------------------------------------------------------------------
+# Email text helpers
+# ---------------------------------------------------------------------------
+def test_strip_quoted():
+    reply = "Yes, happy to join!\n\nOn Mon, 4 Jan 2027 at 10:00, Fox <f@x.com> wrote:\n> Dear Dr. Rao"
+    assert strip_quoted(reply) == "Yes, happy to join!"
+
+
+def test_body_text_prefers_plain():
+    import base64
+    enc = lambda s: base64.urlsafe_b64encode(s.encode()).decode()
+    payload = {"mimeType": "multipart/alternative", "parts": [
+        {"mimeType": "text/html", "body": {"data": enc("<p>hi <b>there</b></p>")}},
+        {"mimeType": "text/plain", "body": {"data": enc("hi there")}}]}
+    assert _body_text(payload) == "hi there"
+
+
+def test_render_keeps_unknown_placeholders():
+    assert render("Hi {greeting_name} {oops}", {"greeting_name": "Dr. Rao"}) == "Hi Dr. Rao {oops}"
+
+
+def test_setup_check_blocks_fill_in():
+    with pytest.raises(SetupIncomplete):
+        check_setup({**FACTS, "show_name": "FILL IN: name"}, TEMPLATES)
+    check_setup(FACTS, TEMPLATES)  # complete setup passes
+
+
+# ---------------------------------------------------------------------------
+# Sending pace and follow-ups
+# ---------------------------------------------------------------------------
+def ist(hour, day=5):
+    """A UTC datetime for the given hour in India (UTC+5:30)."""
+    return datetime(2027, 1, day, hour, 0, tzinfo=timezone.utc) - timedelta(hours=5, minutes=30)
+
+
+def test_send_window_and_daily_limit(settings, db):
+    gmail = FakeGmail()
+    sender = Sender(settings, db, gmail)
+    assert sender.can_send_now(ist(9))[0] is False
+    assert sender.can_send_now(ist(18))[0] is False
+    assert sender.can_send_now(ist(11))[0] is True
+
+    settings.daily_send_limit = 2
+    pid = add_person(db)
+    for _ in range(2):
+        db.add_message(pid, "out", "first", gmail_message_id=None, gmail_thread_id=None,
+                       subject="", body="")
+    assert sender.can_send_now()[1] in ("daily limit reached", "outside sending hours")
+
+
+def test_gap_between_sends(settings, db):
+    sender = Sender(settings, db, FakeGmail())
+    now = ist(11)
+    sender._set_next_gap(now)
+    assert sender.can_send_now(now + timedelta(minutes=10)) == (False, "waiting for the gap between emails")
+    assert sender.can_send_now(now + timedelta(minutes=41))[0] is True
+
+
+def test_first_email_and_followups(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    first = gmail.sent[0]
+    assert first["to"] == GUEST
+    assert "Dear Dr. Rao" in first["body"] and "Cholas" in first["body"]
+
+    sender = Sender(settings, db, gmail)
+    p = db.person(pid)
+    assert p["stage"] == "emailed"
+    due1 = datetime.fromisoformat(p["next_followup_at"])
+    assert sender.next_due(due1 - timedelta(minutes=1)) is None
+    person, kind = sender.next_due(due1)
+    assert kind == "followup"
+
+    sender.send_followup(person, kind, FACTS, TEMPLATES)
+    follow = gmail.sent[-1]
+    assert follow["thread_id"] == first["thread_id"] and follow["subject"].startswith("Re: ")
+    assert "following up" in follow["body"]
+    p = db.person(pid)
+    assert p["followups_sent"] == 1 and p["next_followup_at"] is not None
+
+    sender.send_followup(p, "followup", FACTS, TEMPLATES)
+    assert db.person(pid)["next_followup_at"] is None  # two follow-ups, then stop
+
+
+# ---------------------------------------------------------------------------
+# Reply handling end to end (fake Gmail and fake Claude)
+# ---------------------------------------------------------------------------
+def test_clean_yes_sends_holding_reply_and_alerts(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    thread = db.person(pid)["gmail_thread_id"]
+    gmail.receive(thread, GUEST, "Yes, happy to! Call me Tuesday afternoon.")
+    claude = FakeClaude({"classifier": [classification("yes", proposed_times=["Tuesday afternoon"])]})
+
+    handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
+
+    p = db.person(pid)
+    assert p["stage"] == "yes" and p["next_followup_at"] is None
+    assert "will be in touch" in gmail.sent_to(GUEST)[-1]["body"]
+    assert alerts(gmail)[0]["subject"].startswith("CLEAN YES: Dr. A. Rao")
+    assert "Tuesday afternoon" in alerts(gmail)[0]["body"]
+
+
+def test_unsure_reply_is_flagged_not_answered(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "Hmm, maybe. Who else is coming?")
+    claude = FakeClaude({"classifier": [classification("question", confidence=0.6)]})
+    handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
+    assert db.person(pid)["stage"] == "needs_you"
+    assert len(gmail.sent_to(GUEST)) == 1  # only the original invitation
+    assert alerts(gmail)[0]["subject"].startswith("NEEDS YOU")
+
+
+def test_question_answered_after_check(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "Is it online? How long?")
+    claude = FakeClaude({
+        "classifier": [classification("question", questions=["Online?", "How long?"])],
+        "answer": [{"can_answer_all": True, "reply": "Yes, online, about 60 minutes. Shall we?"}],
+        "checker": [{"approved": True, "problems": []}],
+    })
+    handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
+    assert "60 minutes" in gmail.sent_to(GUEST)[-1]["body"]
+    assert db.person(pid)["stage"] == "replied"
+    assert alerts(gmail) == []
+
+
+def test_question_rejected_by_checker_goes_to_you(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "What's the fee?")
+    claude = FakeClaude({
+        "classifier": [classification("question")],
+        "answer": [{"can_answer_all": True, "reply": "We pay Rs 50,000."}],
+        "checker": [{"approved": False, "problems": ["Fee not in facts"]}],
+    })
+    handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
+    assert len(gmail.sent_to(GUEST)) == 1
+    assert "Fee not in facts" in alerts(gmail)[0]["body"]
+
+
+def test_no_and_opt_out(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "Not for me, thanks.")
+    handler(settings, db, gmail, FakeClaude({"classifier": [classification("no")]})).check_all(FACTS, TEMPLATES)
+    assert db.person(pid)["stage"] == "no"
+    assert "thank you" in gmail.sent_to(GUEST)[-1]["body"]
+
+    gmail2 = FakeGmail()
+    pid2 = add_person(db, email="b@x.in", name="B", key="b")
+    Sender(settings, db, gmail2).send_first(db.person(pid2), "first", FACTS, TEMPLATES)
+    gmail2.receive(db.person(pid2)["gmail_thread_id"], "b@x.in", "Please remove me.")
+    handler(settings, db, gmail2, FakeClaude({"classifier": [classification("opt_out")]})).check_all(FACTS, TEMPLATES)
+    assert db.person(pid2)["stage"] == "opted_out"
+    assert len(gmail2.sent_to("b@x.in")) == 1  # nothing sent after the opt-out
+
+
+def test_later_schedules_one_nudge(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "Busy now, try in March.")
+    claude = FakeClaude({"classifier": [classification("later", later_date="2027-03-01")]})
+    handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
+    p = db.person(pid)
+    assert p["stage"] == "later" and p["next_followup_at"].startswith("2027-03-01")
+    assert "1 March 2027" in gmail.sent_to(GUEST)[-1]["body"]
+
+
+def test_referral_creates_new_invite(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "Please write to my colleague Dr. Sen, sen@iisc.ac.in")
+    claude = FakeClaude({"classifier": [classification("referral", referral_name="Dr. Sen",
+                                                       referral_email="sen@iisc.ac.in")]})
+    handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
+    new = db.one("SELECT * FROM people WHERE email = 'sen@iisc.ac.in'")
+    assert new["stage"] == "approved" and new["referred_by"] == pid
+
+    sender = Sender(settings, db, gmail)
+    person, kind = sender.next_due()
+    assert kind == "referral_first"
+    sender.send_first(person, kind, FACTS, TEMPLATES)
+    assert "Dr. A. Rao suggested you" in gmail.sent_to("sen@iisc.ac.in")[0]["body"]
+
+
+def test_bounce_needs_no_ai(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    gmail.receive(db.person(pid)["gmail_thread_id"], "mailer-daemon@googlemail.com",
+                  "Address not found", subject="Delivery Status Notification (Failure)")
+    claude = FakeClaude()
+    handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
+    assert db.person(pid)["stage"] == "bounced" and claude.calls == []
+
+
+def test_your_own_reply_takes_over(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    thread = db.person(pid)["gmail_thread_id"]
+    # You write in the thread from Gmail (a message the program did not send).
+    gmail.threads[thread].append(gmail.threads[thread][0].__class__(
+        id="manual1", thread_id=thread, from_address=ME, from_name="Fox", subject="Re: x",
+        message_id_header="<manual1@mail>", body="I'll call you tomorrow.", internal_ms=0))
+    gmail.receive(thread, GUEST, "Great, talk then.")
+    claude = FakeClaude()
+    handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
+    assert db.person(pid)["stage"] == "you_took_over"
+    assert claude.calls == []  # the AI does not touch your conversation
+    assert alerts(gmail)[0]["subject"].startswith("NEW MESSAGE")
+
+
+def test_replies_are_handled_once(settings, db):
+    gmail = FakeGmail()
+    pid = emailed_person(db, settings, gmail)
+    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "No thanks.")
+    claude = FakeClaude({"classifier": [classification("no")]})
+    h = handler(settings, db, gmail, claude)
+    h.check_all(FACTS, TEMPLATES)
+    h.check_all(FACTS, TEMPLATES)  # second pass must not re-handle
+    assert claude.calls == ["classifier"]

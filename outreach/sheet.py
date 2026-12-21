@@ -1,0 +1,186 @@
+"""
+The Google Sheet: where you give the program its instructions and where it
+shows you what it found.
+
+Tabs
+----
+Briefs       one row per niche: who you want and who to exclude (you edit)
+Templates    the emails, with {placeholders} (you edit)
+Fact sheet   facts about the show the AI may use in answers (you edit)
+Candidates   the shortlist; tick Approve for people to contact (program writes,
+             you tick)
+Activity     every reply received and what the AI did about it (program writes)
+
+``outreach init-sheet`` creates all tabs with starter content.
+"""
+
+from __future__ import annotations
+
+from googleapiclient.discovery import build
+
+from .config import Settings
+from .google_auth import get_credentials
+
+BRIEF_HEADERS = ["Niche", "Ideal guest", "Must have", "Exclude", "Guests wanted", "Notes"]
+TEMPLATE_HEADERS = ["Key", "Subject", "Body"]
+FACT_HEADERS = ["Field", "Value"]
+CANDIDATE_HEADERS = [
+    "ID", "Niche", "Name", "Role", "Organisation", "Fit score", "Appearances", "Why they fit",
+    "Email", "Email found on", "LinkedIn", "Evidence", "Approve", "Stage", "Email preview",
+    "LinkedIn draft",
+]
+APPROVE_COL = CANDIDATE_HEADERS.index("Approve")
+ACTIVITY_HEADERS = ["When (UTC)", "Name", "Niche", "Reply type", "Confidence", "Summary",
+                    "Action taken", "Alerted you"]
+
+# --- Starter content written by `outreach init-sheet` -----------------------
+STARTER_BRIEFS = [
+    ["Politics", "Indian politicians, party spokespeople and political analysts who explain "
+     "policy clearly to a general audience", "Active public presence in the last 2 years",
+     "No one under active investigation; no anonymous accounts", "10", ""],
+    ["Geopolitics", "Retired Indian diplomats, think-tank fellows and strategic affairs writers",
+     "Writes or speaks publicly on India's foreign policy", "No foreign nationals", "10", ""],
+    ["Indian history", "Historians, archaeologists, authors and history educators focused on "
+     "India", "Published book, papers, or a history channel or podcast",
+     "No pseudo-history or conspiracy content", "10", ""],
+    ["DRDO and Indian defence", "Retired DRDO scientists, retired armed forces officers and "
+     "defence analysts", "Has spoken or written publicly about Indian defence or technology",
+     "No serving officers or serving scientists on active duty", "10", ""],
+    ["Public servants", "Retired IAS, IPS and IFS officers, and public servants known for "
+     "public speaking or books", "Public talks, books or interviews about their service",
+     "Serving ministers only through official channels", "10", ""],
+]
+
+STARTER_TEMPLATES = [
+    ["first_email", "Invitation to speak on {show_name}",
+     "Dear {greeting_name},\n\n{personal_line}\n\nI'm writing on behalf of {host_name}, host of "
+     "{show_name}, a podcast about {show_topics}. We would be honoured to have you as a guest "
+     "for a conversation of about {episode_length}, recorded {recording_mode}.\n\nWould you be "
+     "open to it? If so, I'd be glad to share more details and find a time that suits you.\n\n"
+     "Warm regards,\n{signature}\n\nIf you'd prefer not to hear from us again, just reply and "
+     "let me know."],
+    ["followup_1", "", "Dear {greeting_name},\n\nI wanted to gently follow up on my note below "
+     "about joining {host_name} on {show_name}. We would really value your perspective.\n\n"
+     "Warm regards,\n{signature}"],
+    ["followup_2", "", "Dear {greeting_name},\n\nOne last note from me in case my earlier "
+     "emails got buried. If the timing isn't right, I completely understand, and thank you for "
+     "your time.\n\nWarm regards,\n{signature}"],
+    ["holding_reply_yes", "", "Dear {greeting_name},\n\nThank you so much, that's wonderful "
+     "news. {host_name}'s team will be in touch within a day to set up a time.\n\n"
+     "Warm regards,\n{signature}"],
+    ["thank_you_no", "", "Dear {greeting_name},\n\nThank you for letting me know, and for "
+     "taking the time to reply. I hope we can cross paths another time.\n\nWarm regards,\n"
+     "{signature}"],
+    ["later_ack", "", "Dear {greeting_name},\n\nThank you, that's very kind. I'll reach out "
+     "again around {later_date}.\n\nWarm regards,\n{signature}"],
+    ["referral_ack", "", "Dear {greeting_name},\n\nThank you for pointing me in the right "
+     "direction. I'll reach out to them directly.\n\nWarm regards,\n{signature}"],
+    ["referral_first_email", "Invitation to speak on {show_name}",
+     "Dear {greeting_name},\n\n{referrer_name} kindly suggested I get in touch with you.\n\n"
+     "I'm writing on behalf of {host_name}, host of {show_name}, a podcast about {show_topics}. "
+     "We would be honoured to have you as a guest for a conversation of about "
+     "{episode_length}, recorded {recording_mode}.\n\nWould you be open to it?\n\nWarm regards,"
+     "\n{signature}"],
+]
+
+STARTER_FACTS = [
+    ["show_name", "FILL IN: the podcast's name"],
+    ["host_name", "FILL IN: the influencer's name"],
+    ["show_topics", "FILL IN: e.g. India's politics, history and defence"],
+    ["channel_link", "FILL IN: YouTube or podcast link"],
+    ["audience_size", "FILL IN: e.g. 250,000 YouTube subscribers"],
+    ["episode_length", "60 to 90 minutes"],
+    ["recording_mode", "online over video call, or in person in FILL IN city"],
+    ["fee_policy", "FILL IN: e.g. We don't pay guests, but we cover travel for in-person "
+                   "recordings"],
+    ["sender_name", "FILL IN: your name"],
+    ["signature", "FILL IN: your name\nGuest relations, <show name>\n<phone>"],
+    ["other_faq", "FILL IN: anything else guests often ask, e.g. episodes are published within "
+                  "3 weeks and guests can review the topic list in advance"],
+]
+
+
+class Sheet:
+    def __init__(self, settings: Settings):
+        creds = get_credentials(settings)
+        self.api = build("sheets", "v4", credentials=creds, cache_discovery=False).spreadsheets()
+        self.sheet_id = settings.sheet_id
+
+    # --- setup -----------------------------------------------------------
+    def create(self, title: str = "Guest outreach pilot") -> str:
+        """Create a new spreadsheet with all tabs and starter content; return its ID."""
+        body = {"properties": {"title": title},
+                "sheets": [{"properties": {"title": t}} for t in
+                           ["Briefs", "Templates", "Fact sheet", "Candidates", "Activity"]]}
+        created = self.api.create(body=body).execute()
+        self.sheet_id = created["spreadsheetId"]
+        self._write("Briefs", [BRIEF_HEADERS] + STARTER_BRIEFS)
+        self._write("Templates", [TEMPLATE_HEADERS] + STARTER_TEMPLATES)
+        self._write("Fact sheet", [FACT_HEADERS] + STARTER_FACTS)
+        self._write("Candidates", [CANDIDATE_HEADERS])
+        self._write("Activity", [ACTIVITY_HEADERS])
+        return self.sheet_id
+
+    # --- reading your instructions ---------------------------------------
+    def briefs(self) -> list[dict]:
+        rows = self._read("Briefs")
+        return [r for r in _as_dicts(rows) if r.get("Niche")]
+
+    def templates(self) -> dict[str, dict]:
+        return {r["Key"]: r for r in _as_dicts(self._read("Templates")) if r.get("Key")}
+
+    def facts(self) -> dict[str, str]:
+        return {r["Field"]: r.get("Value", "") for r in _as_dicts(self._read("Fact sheet"))
+                if r.get("Field")}
+
+    def approvals(self) -> dict[int, bool]:
+        """Map candidate ID -> whether you ticked Approve."""
+        result = {}
+        for r in _as_dicts(self._read("Candidates")):
+            if str(r.get("ID", "")).isdigit():
+                result[int(r["ID"])] = str(r.get("Approve", "")).strip().upper() in ("TRUE", "YES", "Y", "1")
+        return result
+
+    # --- writing results ---------------------------------------------------
+    def write_candidates(self, rows: list[list]) -> None:
+        """Replace the Candidates tab and add tick boxes to the Approve column."""
+        self.api.values().clear(spreadsheetId=self.sheet_id, range="Candidates").execute()
+        self._write("Candidates", [CANDIDATE_HEADERS] + rows)
+        if rows:
+            self._checkboxes("Candidates", APPROVE_COL, 1, len(rows) + 1)
+
+    def write_activity(self, rows: list[list]) -> None:
+        self.api.values().clear(spreadsheetId=self.sheet_id, range="Activity").execute()
+        self._write("Activity", [ACTIVITY_HEADERS] + rows)
+
+    # --- low-level helpers ---------------------------------------------------
+    def _read(self, tab: str) -> list[list[str]]:
+        res = self.api.values().get(spreadsheetId=self.sheet_id, range=tab).execute()
+        return res.get("values", [])
+
+    def _write(self, tab: str, rows: list[list]) -> None:
+        self.api.values().update(
+            spreadsheetId=self.sheet_id, range=f"{tab}!A1",
+            valueInputOption="USER_ENTERED", body={"values": rows}).execute()
+
+    def _checkboxes(self, tab: str, col: int, start_row: int, end_row: int) -> None:
+        meta = self.api.get(spreadsheetId=self.sheet_id).execute()
+        tab_id = next(s["properties"]["sheetId"] for s in meta["sheets"]
+                      if s["properties"]["title"] == tab)
+        rule = {"setDataValidation": {
+            "range": {"sheetId": tab_id, "startRowIndex": start_row, "endRowIndex": end_row,
+                      "startColumnIndex": col, "endColumnIndex": col + 1},
+            "rule": {"condition": {"type": "BOOLEAN"}, "showCustomUi": True}}}
+        self.api.batchUpdate(spreadsheetId=self.sheet_id, body={"requests": [rule]}).execute()
+
+
+def _as_dicts(rows: list[list[str]]) -> list[dict]:
+    """Turn sheet rows into dicts keyed by the header row."""
+    if not rows:
+        return []
+    header = rows[0]
+    out = []
+    for row in rows[1:]:
+        padded = row + [""] * (len(header) - len(row))
+        out.append(dict(zip(header, padded)))
+    return out

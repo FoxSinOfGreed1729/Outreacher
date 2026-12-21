@@ -1,0 +1,270 @@
+"""
+Writing and sending emails.
+
+Writer  (Claude Haiku) adds the custom part to your standard template: a
+        respectful greeting ("Dr. Sharma") and one or two sentences about
+        something real the person has done, taken only from their vetted
+        evidence. It also drafts a short LinkedIn message for people with no
+        email, for you to send by hand.
+
+Sender  sends one email at a time, only between the configured hours, at
+        most ``daily_send_limit`` per day, with a random 20 to 40 minute gap
+        between sends. Follow-ups go out on the configured days after the
+        first email, inside the same email thread, and stop as soon as the
+        person replies.
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import re
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from .config import Settings
+from .db import Database, loads, now_iso
+from .gmail import Gmail
+from .llm import AIError, Claude
+
+log = logging.getLogger(__name__)
+
+# Kinds of outgoing email that count towards the daily limit.
+COUNTED_KINDS = ("first", "followup", "referral_first", "later_followup")
+
+
+class SetupIncomplete(RuntimeError):
+    """The Sheet still has FILL IN placeholders or a missing template."""
+
+
+# ---------------------------------------------------------------------------
+# Templates
+# ---------------------------------------------------------------------------
+class _KeepMissing(dict):
+    """Leaves unknown {placeholders} visible instead of crashing."""
+
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
+def render(text: str, values: dict) -> str:
+    return text.format_map(_KeepMissing(values))
+
+
+def check_setup(facts: dict, templates: dict) -> None:
+    """Refuse to send anything while the Sheet still has starter placeholders."""
+    unfilled = [k for k, v in facts.items() if "FILL IN" in v]
+    if unfilled:
+        raise SetupIncomplete("Fill in these rows of the Fact sheet tab first: " + ", ".join(unfilled))
+    needed = ["first_email", "followup_1", "followup_2", "holding_reply_yes", "thank_you_no",
+              "later_ack", "referral_ack", "referral_first_email"]
+    missing = [k for k in needed if k not in templates]
+    if missing:
+        raise SetupIncomplete("Missing templates in the Templates tab: " + ", ".join(missing))
+
+
+def template_values(person, facts: dict, **extra) -> dict:
+    values = dict(facts)
+    values.update(greeting_name=person["greeting_name"] or person["name"],
+                  name=person["name"], personal_line=person["personal_line"] or "")
+    values.update(extra)
+    return values
+
+
+# ---------------------------------------------------------------------------
+# Writer
+# ---------------------------------------------------------------------------
+WRITER_SYSTEM = """You help write a polite invitation from an Indian podcast to a
+potential guest. You write only two small parts; the rest is a fixed template.
+
+1. greeting_name: how to address them respectfully in an Indian professional
+   email, e.g. "Dr. Sharma", "Prof. Iyer", "Lt Gen Singh", "Ms. Rao",
+   "Mr. Menon". Use a rank or title only if the evidence shows it.
+2. personal_line: one or two sentences that mention one specific, real thing
+   they did (a book, talk, article, interview, role), taken only from the
+   evidence given. Warm, sincere, not flattering, no exclamation marks.
+   Never invent or exaggerate.
+3. linkedin_message: a LinkedIn connection note under 280 characters that
+   says who we are and invites them, using the same real detail."""
+
+WRITER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "greeting_name": {"type": "string"},
+        "personal_line": {"type": "string"},
+        "linkedin_message": {"type": "string"},
+    },
+    "required": ["greeting_name", "personal_line", "linkedin_message"],
+    "additionalProperties": False,
+}
+
+
+def write_personal_parts(db: Database, claude: Claude, person_id: int, facts: dict) -> None:
+    p = db.person(person_id)
+    prompt = (f"Person: {p['name']}, {p['role']} at {p['organisation']}\n"
+              f"Why they fit: {p['reason']}\n"
+              f"Evidence: {p['evidence_json']}\n"
+              f"Appearances: {p['appearances_json']}\n\n"
+              f"Podcast: {facts.get('show_name', '')}, hosted by {facts.get('host_name', '')}, "
+              f"about {facts.get('show_topics', '')}.")
+    try:
+        out = claude.json(purpose="writer", system=WRITER_SYSTEM, prompt=prompt,
+                          schema=WRITER_SCHEMA, effort="low", max_tokens=3000)
+    except AIError as exc:
+        log.warning("  could not write email for %s: %s", p["name"], exc)
+        return
+    db.update_person(person_id, greeting_name=out["greeting_name"].strip(),
+                     personal_line=out["personal_line"].strip(),
+                     linkedin_draft=out["linkedin_message"].strip())
+
+
+def preview(person, facts: dict, templates: dict) -> str:
+    """The first email exactly as it will be sent, for the Sheet's preview column."""
+    if not person["personal_line"]:
+        return ""
+    key = "referral_first_email" if person["referred_by"] else "first_email"
+    t = templates.get(key)
+    if not t:
+        return ""
+    return render(t["Body"], template_values(person, facts, referrer_name=""))
+
+
+# ---------------------------------------------------------------------------
+# Sender
+# ---------------------------------------------------------------------------
+class Sender:
+    def __init__(self, settings: Settings, db: Database, gmail: Gmail):
+        self.s = settings
+        self.db = db
+        self.gmail = gmail
+        self.tz = ZoneInfo(settings.timezone)
+
+    # --- pacing rules ------------------------------------------------------
+    def can_send_now(self, now: datetime | None = None) -> tuple[bool, str]:
+        """Check the time window, the daily limit and the random gap."""
+        now = now or datetime.now(timezone.utc)
+        local = now.astimezone(self.tz)
+        if not (self.s.send_window_start <= local.hour < self.s.send_window_end):
+            return False, "outside sending hours"
+        if self.sent_today(now) >= self.s.daily_send_limit:
+            return False, "daily limit reached"
+        next_at = self.db.get_kv("next_send_at")
+        if next_at and now < datetime.fromisoformat(next_at):
+            return False, "waiting for the gap between emails"
+        return True, ""
+
+    def sent_today(self, now: datetime) -> int:
+        local_midnight = now.astimezone(self.tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        since = local_midnight.astimezone(timezone.utc).isoformat(timespec="seconds")
+        marks = ",".join("?" * len(COUNTED_KINDS))
+        row = self.db.one(f"SELECT COUNT(*) AS n FROM messages WHERE direction = 'out' "
+                          f"AND kind IN ({marks}) AND at >= ?", (*COUNTED_KINDS, since))
+        return row["n"]
+
+    def _set_next_gap(self, now: datetime) -> None:
+        gap = random.uniform(self.s.min_gap_minutes, self.s.max_gap_minutes)
+        self.db.set_kv("next_send_at", (now + timedelta(minutes=gap)).isoformat(timespec="seconds"))
+
+    # --- what to send next -------------------------------------------------
+    def next_due(self, now: datetime | None = None):
+        """
+        The next email to send, as (person row, kind), or None.
+        Order: follow-ups that are due, then "try me later" nudges, then
+        first emails (referrals first, then by fit score).
+        """
+        now_s = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+        row = self.db.one("SELECT * FROM people WHERE stage = 'emailed' AND next_followup_at IS NOT NULL "
+                          "AND next_followup_at <= ? ORDER BY next_followup_at LIMIT 1", (now_s,))
+        if row:
+            return row, "followup"
+        row = self.db.one("SELECT * FROM people WHERE stage = 'later' AND next_followup_at IS NOT NULL "
+                          "AND next_followup_at <= ? ORDER BY next_followup_at LIMIT 1", (now_s,))
+        if row:
+            return row, "later_followup"
+        row = self.db.one("SELECT * FROM people WHERE stage = 'approved' AND email_verified = 1 "
+                          "AND personal_line IS NOT NULL AND personal_line != '' "
+                          "ORDER BY (referred_by IS NULL), fit_score DESC LIMIT 1")
+        if row:
+            return row, "referral_first" if row["referred_by"] else "first"
+        return None
+
+    def send_next(self, facts: dict, templates: dict, *, force: bool = False) -> str | None:
+        """Send at most one due email. Returns a short description, or None."""
+        now = datetime.now(timezone.utc)
+        if not force:
+            ok, _why = self.can_send_now(now)
+            if not ok:
+                return None
+        due = self.next_due(now)
+        if not due:
+            return None
+        person, kind = due
+        if kind in ("first", "referral_first"):
+            self.send_first(person, kind, facts, templates)
+        else:
+            self.send_followup(person, kind, facts, templates)
+        self._set_next_gap(now)
+        return f"{kind} to {person['name']}"
+
+    # --- the actual sends --------------------------------------------------
+    def send_first(self, person, kind: str, facts: dict, templates: dict) -> None:
+        key = "referral_first_email" if kind == "referral_first" else "first_email"
+        t = templates[key]
+        referrer = self.db.person(person["referred_by"])["name"] if person["referred_by"] else ""
+        values = template_values(person, facts, referrer_name=referrer)
+        subject = render(t["Subject"], values)
+        body = render(t["Body"], values)
+        msg_id, thread_id = self.gmail.send(to=person["email"], subject=subject, body=body,
+                                            from_name=facts.get("sender_name", ""))
+        self.db.add_message(person["id"], "out", kind, gmail_message_id=msg_id,
+                            gmail_thread_id=thread_id, subject=subject, body=body)
+        first_at = datetime.now(timezone.utc)
+        self.db.update_person(
+            person["id"], stage="emailed", gmail_thread_id=thread_id, first_sent_at=now_iso(),
+            next_followup_at=self._followup_time(first_at, 0))
+        log.info("Sent first email to %s <%s>", person["name"], person["email"])
+
+    def send_followup(self, person, kind: str, facts: dict, templates: dict) -> None:
+        if kind == "later_followup":
+            key = "followup_1"
+        else:
+            key = f"followup_{person['followups_sent'] + 1}"
+        t = templates[key]
+        body = render(t["Body"], template_values(person, facts))
+        self.reply_in_thread(person, body, kind, facts)
+
+        if kind == "later_followup":
+            # The one agreed nudge is done; no further automatic follow-ups.
+            self.db.update_person(person["id"], stage="emailed", next_followup_at=None)
+        else:
+            n = person["followups_sent"] + 1
+            first = datetime.fromisoformat(person["first_sent_at"])
+            self.db.update_person(person["id"], followups_sent=n,
+                                  next_followup_at=self._followup_time(first, n))
+        log.info("Sent %s to %s", kind, person["name"])
+
+    def reply_in_thread(self, person, body: str, kind: str, facts: dict) -> None:
+        """Send ``body`` as a reply to the latest message in the person's thread."""
+        thread = self.gmail.thread(person["gmail_thread_id"])
+        last = thread[-1]
+        original_subject = thread[0].subject
+        subject = original_subject if original_subject.lower().startswith("re:") else f"Re: {original_subject}"
+        to = person["email"]
+        msg_id, thread_id = self.gmail.send(to=to, subject=subject, body=body,
+                                            from_name=facts.get("sender_name", ""),
+                                            thread_id=person["gmail_thread_id"],
+                                            in_reply_to=last.message_id_header)
+        self.db.add_message(person["id"], "out", kind, gmail_message_id=msg_id,
+                            gmail_thread_id=thread_id, subject=subject, body=body)
+
+    def _followup_time(self, first: datetime, followups_done: int) -> str | None:
+        """When follow-up number ``followups_done + 1`` is due, or None if no more."""
+        days = self.s.followup_days
+        if followups_done >= len(days):
+            return None
+        return (first + timedelta(days=days[followups_done])).isoformat(timespec="seconds")
+
+
+def strip_signature_markers(text: str) -> str:
+    """Tidy blank lines left by empty placeholders."""
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
