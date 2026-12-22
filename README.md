@@ -88,6 +88,22 @@ pip install -e .
 outreach --help              # should list the commands
 ```
 
+_-----JUST FOR MY SETUP----_
+
+```bash
+cd Projects
+sudo apt update
+sudo apt install -y python3 python3-venv python3-pip git
+python3 --version            # needs 3.10 or newer (Ubuntu 22.04+ is fine)
+
+git clone git@github.com:FoxSinOfGreed1729/Outreacher.git
+cd Outreacher
+python3 -m venv .OutreacherVenv
+source .OutreacherVenv/bin/activate    # run this line every time you open a new terminal
+pip install -e .
+outreach --help              # should list the commands
+```
+
 ### 2. Get a Claude API key
 
 1. Sign in at <https://platform.claude.com>.
