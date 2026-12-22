@@ -117,6 +117,7 @@ CHECKER_SCHEMA = {
 # ---------------------------------------------------------------------------
 @dataclass
 class Action:
+    """What to do about a reply, as chosen by decide()."""
     kind: str  # what to do: holding_yes, alert_yes, needs_you, answer, later, no,
     #            opt_out, referral, out_of_office
     alert: bool  # whether you get an alert
@@ -155,8 +156,10 @@ def decide(category: str, confidence: float, *, threshold: float, auto_replies_s
 # The watcher
 # ---------------------------------------------------------------------------
 class ReplyHandler:
+    """Finds new replies in the program's threads and deals with each one."""
     def __init__(self, settings: Settings, db: Database, gmail: Gmail, claude: Claude,
                  sender: Sender, alerter: Alerter):
+        """Keep everything needed to read, sort and answer replies."""
         self.s = settings
         self.db = db
         self.gmail = gmail
@@ -195,6 +198,7 @@ class ReplyHandler:
 
     def _handle_incoming(self, person, msg: GmailMessage, thread: list[GmailMessage],
                          facts: dict, templates: dict) -> None:
+        """Deal with one new reply: stop follow-ups, sort it, act on it and record the decision."""
         msg_row = self.db.add_message(person["id"], "in", "reply", gmail_message_id=msg.id,
                                       gmail_thread_id=msg.thread_id, subject=msg.subject,
                                       body=msg.body)
@@ -238,6 +242,7 @@ class ReplyHandler:
                  c["confidence"], taken)
 
     def _classify(self, person, msg: GmailMessage, thread: list[GmailMessage]) -> dict:
+        """Ask Claude to sort the reply, giving it the whole conversation for context."""
         me = self.gmail.my_address()
         history = "\n\n---\n\n".join(
             f"From: {'us' if m.from_address == me else (m.from_name or m.from_address)}\n{m.body}"
@@ -307,6 +312,7 @@ class ReplyHandler:
         return "No action", False
 
     def _template_reply(self, person, key: str, facts: dict, templates: dict, **extra) -> None:
+        """Reply in the thread using one of your templates from the Sheet."""
         body = render(templates[key]["Body"], template_values(person, facts, **extra))
         self.sender.reply_in_thread(self.db.person(person["id"]), body, key, facts)
         self.db.update_person(person["id"], auto_replies_sent=person["auto_replies_sent"] + 1)
@@ -375,12 +381,14 @@ class ReplyHandler:
 
 
 def _is_bounce(msg: GmailMessage) -> bool:
+    """True if the message is a delivery failure notice rather than a real reply."""
     sender = msg.from_address
     return (sender.startswith("mailer-daemon@") or sender.startswith("postmaster@")
             or "delivery status notification" in msg.subject.lower())
 
 
 def _parse_date(text: str) -> date | None:
+    """Read a YYYY-MM-DD date, or return None if it is missing or malformed."""
     try:
         return date.fromisoformat((text or "").strip())
     except ValueError:

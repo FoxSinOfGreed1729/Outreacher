@@ -23,6 +23,8 @@ from dotenv import load_dotenv
 
 @dataclass
 class Settings:
+    """Every setting the program uses, with the pilot's defaults. config.yaml overrides these."""
+
     # --- Files -----------------------------------------------------------
     base_dir: Path = Path(".")
     database_file: str = "outreach.db"

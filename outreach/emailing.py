@@ -44,10 +44,12 @@ class _KeepMissing(dict):
     """Leaves unknown {placeholders} visible instead of crashing."""
 
     def __missing__(self, key: str) -> str:
+        """Called for a placeholder with no value: put the placeholder back unchanged."""
         return "{" + key + "}"
 
 
 def render(text: str, values: dict) -> str:
+    """Fill a template's {placeholders} with values; unknown ones stay visible."""
     return text.format_map(_KeepMissing(values))
 
 
@@ -64,6 +66,7 @@ def check_setup(facts: dict, templates: dict) -> None:
 
 
 def template_values(person, facts: dict, **extra) -> dict:
+    """Collect every value a template may use: the Fact sheet plus this person's details."""
     values = dict(facts)
     values.update(greeting_name=person["greeting_name"] or person["name"],
                   name=person["name"], personal_line=person["personal_line"] or "")
@@ -100,6 +103,7 @@ WRITER_SCHEMA = {
 
 
 def write_personal_parts(db: Database, claude: Claude, person_id: int, facts: dict) -> None:
+    """Ask Claude for this person's greeting, personal line and LinkedIn draft, and save them."""
     p = db.person(person_id)
     prompt = (f"Person: {p['name']}, {p['role']} at {p['organisation']}\n"
               f"Why they fit: {p['reason']}\n"
@@ -133,7 +137,9 @@ def preview(person, facts: dict, templates: dict) -> str:
 # Sender
 # ---------------------------------------------------------------------------
 class Sender:
+    """Sends first emails and follow-ups, following the pacing rules in config.yaml."""
     def __init__(self, settings: Settings, db: Database, gmail: Gmail):
+        """Keep the settings, database and Gmail connection, and the local time zone."""
         self.s = settings
         self.db = db
         self.gmail = gmail
@@ -154,6 +160,7 @@ class Sender:
         return True, ""
 
     def sent_today(self, now: datetime) -> int:
+        """How many counted emails (first emails and follow-ups) went out since local midnight."""
         local_midnight = now.astimezone(self.tz).replace(hour=0, minute=0, second=0, microsecond=0)
         since = local_midnight.astimezone(timezone.utc).isoformat(timespec="seconds")
         marks = ",".join("?" * len(COUNTED_KINDS))
@@ -162,6 +169,7 @@ class Sender:
         return row["n"]
 
     def _set_next_gap(self, now: datetime) -> None:
+        """Pick a random wait of 20 to 40 minutes before the next email may go out."""
         gap = random.uniform(self.s.min_gap_minutes, self.s.max_gap_minutes)
         self.db.set_kv("next_send_at", (now + timedelta(minutes=gap)).isoformat(timespec="seconds"))
 
@@ -208,6 +216,7 @@ class Sender:
 
     # --- the actual sends --------------------------------------------------
     def send_first(self, person, kind: str, facts: dict, templates: dict) -> None:
+        """Send the first invitation (or a referral invitation) and schedule the first follow-up."""
         key = "referral_first_email" if kind == "referral_first" else "first_email"
         t = templates[key]
         referrer = self.db.person(person["referred_by"])["name"] if person["referred_by"] else ""
@@ -225,6 +234,7 @@ class Sender:
         log.info("Sent first email to %s <%s>", person["name"], person["email"])
 
     def send_followup(self, person, kind: str, facts: dict, templates: dict) -> None:
+        """Send the next follow-up, or the agreed 'later' nudge, inside the existing thread."""
         if kind == "later_followup":
             key = "followup_1"
         else:

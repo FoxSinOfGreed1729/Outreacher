@@ -101,7 +101,9 @@ STARTER_FACTS = [
 
 
 class Sheet:
+    """Connection to the Google Sheet that holds your instructions and the shortlist."""
     def __init__(self, settings: Settings):
+        """Connect to Google Sheets using the saved Google sign-in."""
         creds = get_credentials(settings)
         self.api = build("sheets", "v4", credentials=creds, cache_discovery=False).spreadsheets()
         self.sheet_id = settings.sheet_id
@@ -123,13 +125,16 @@ class Sheet:
 
     # --- reading your instructions ---------------------------------------
     def briefs(self) -> list[dict]:
+        """Read the Briefs tab: one dict per niche."""
         rows = self._read("Briefs")
         return [r for r in _as_dicts(rows) if r.get("Niche")]
 
     def templates(self) -> dict[str, dict]:
+        """Read the Templates tab, keyed by template name (first_email, followup_1, ...)."""
         return {r["Key"]: r for r in _as_dicts(self._read("Templates")) if r.get("Key")}
 
     def facts(self) -> dict[str, str]:
+        """Read the Fact sheet tab as {field: value}."""
         return {r["Field"]: r.get("Value", "") for r in _as_dicts(self._read("Fact sheet"))
                 if r.get("Field")}
 
@@ -150,20 +155,24 @@ class Sheet:
             self._checkboxes("Candidates", APPROVE_COL, 1, len(rows) + 1)
 
     def write_activity(self, rows: list[list]) -> None:
+        """Replace the Activity tab with the latest list of reply decisions."""
         self.api.values().clear(spreadsheetId=self.sheet_id, range="Activity").execute()
         self._write("Activity", [ACTIVITY_HEADERS] + rows)
 
     # --- low-level helpers ---------------------------------------------------
     def _read(self, tab: str) -> list[list[str]]:
+        """Read every filled cell of a tab."""
         res = self.api.values().get(spreadsheetId=self.sheet_id, range=tab).execute()
         return res.get("values", [])
 
     def _write(self, tab: str, rows: list[list]) -> None:
+        """Write rows into a tab starting at cell A1."""
         self.api.values().update(
             spreadsheetId=self.sheet_id, range=f"{tab}!A1",
             valueInputOption="USER_ENTERED", body={"values": rows}).execute()
 
     def _checkboxes(self, tab: str, col: int, start_row: int, end_row: int) -> None:
+        """Turn a column of the given rows into tick boxes."""
         meta = self.api.get(spreadsheetId=self.sheet_id).execute()
         tab_id = next(s["properties"]["sheetId"] for s in meta["sheets"]
                       if s["properties"]["title"] == tab)

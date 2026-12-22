@@ -23,6 +23,7 @@ from .google_auth import get_credentials
 
 @dataclass
 class GmailMessage:
+    """One email from a thread, reduced to the parts the program needs."""
     id: str  # Gmail's own ID for the message
     thread_id: str
     from_address: str  # just the address, lower case
@@ -34,7 +35,9 @@ class GmailMessage:
 
 
 class Gmail:
+    """Connection to the signed-in Gmail account."""
     def __init__(self, settings: Settings):
+        """Connect to Gmail using the saved Google sign-in."""
         creds = get_credentials(settings)
         self.service = build("gmail", "v1", credentials=creds, cache_discovery=False)
         self._me: str | None = None
@@ -80,6 +83,7 @@ class Gmail:
 # Helpers for turning Gmail's raw format into plain text
 # ---------------------------------------------------------------------------
 def _parse_message(m: dict) -> GmailMessage:
+    """Turn Gmail's raw message data into a GmailMessage."""
     headers = {h["name"].lower(): h["value"] for h in m["payload"].get("headers", [])}
     name, address = parseaddr(headers.get("from", ""))
     return GmailMessage(
@@ -107,6 +111,7 @@ def _body_text(payload: dict) -> str:
 
 
 def _find_parts(part: dict) -> tuple[str, str]:
+    """Search a message's parts for its plain-text and HTML versions."""
     mime = part.get("mimeType", "")
     data = part.get("body", {}).get("data")
     if data and mime == "text/plain":
@@ -122,6 +127,7 @@ def _find_parts(part: dict) -> tuple[str, str]:
 
 
 def _decode(data: str) -> str:
+    """Decode Gmail's base64 text encoding."""
     return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", errors="replace")
 
 

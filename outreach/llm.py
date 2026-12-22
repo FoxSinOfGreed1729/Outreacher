@@ -43,7 +43,9 @@ class AIError(RuntimeError):
 # Claude
 # ---------------------------------------------------------------------------
 class Claude:
+    """Calls Claude Haiku and returns answers as checked JSON."""
     def __init__(self, settings: Settings, db: Database):
+        """Check the API key is present and create the client."""
         if not settings.anthropic_api_key:
             raise AIError("ANTHROPIC_API_KEY is missing from .env")
         self.settings = settings
@@ -131,12 +133,14 @@ class Claude:
 # ---------------------------------------------------------------------------
 @dataclass
 class SearchSource:
+    """One web page Google returned for a search."""
     url: str
     title: str = ""
 
 
 @dataclass
 class SearchResult:
+    """Gemini's answer to a search, with the pages it was based on."""
     text: str  # Gemini's written answer
     sources: list[SearchSource] = field(default_factory=list)  # pages Google returned
     # For each source index, the pieces of the answer it supports. Used to
@@ -145,7 +149,9 @@ class SearchResult:
 
 
 class Gemini:
+    """Calls Gemini with live Google Search results."""
     def __init__(self, settings: Settings, db: Database):
+        """Check the API key is present and create the client."""
         if not settings.gemini_api_key:
             raise AIError("GEMINI_API_KEY is missing from .env")
         self.settings = settings

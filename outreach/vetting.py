@@ -187,5 +187,6 @@ def normalise_page_text(text: str) -> str:
 
 
 def _clean_linkedin(url: str) -> str:
+    """Keep a LinkedIn link only if it points to a personal profile."""
     url = (url or "").strip()
     return url if "linkedin.com/in/" in url else ""

@@ -28,7 +28,9 @@ log = logging.getLogger(__name__)
 
 
 class Pipeline:
+    """Runs each step of the pilot. The CLI, and later a GUI, call only this class."""
     def __init__(self, settings: Settings):
+        """Open the database. AI and Google connections are made later, when first needed."""
         self.s = settings
         self.db = Database(settings.path(settings.database_file))
         # Services are created only when first needed, so `outreach status`
@@ -38,21 +40,25 @@ class Pipeline:
     # --- lazily created services -------------------------------------------
     @property
     def claude(self) -> Claude:
+        """The Claude connection, created on first use."""
         self._claude = self._claude or Claude(self.s, self.db)
         return self._claude
 
     @property
     def gemini(self) -> Gemini:
+        """The Gemini connection, created on first use."""
         self._gemini = self._gemini or Gemini(self.s, self.db)
         return self._gemini
 
     @property
     def gmail(self) -> Gmail:
+        """The Gmail connection, created on first use."""
         self._gmail = self._gmail or Gmail(self.s)
         return self._gmail
 
     @property
     def sheet(self) -> Sheet:
+        """The Google Sheet connection, created on first use."""
         if self._sheet is None:
             if not self.s.sheet_id:
                 raise RuntimeError("sheet_id is empty in config.yaml. Run: outreach init-sheet")
@@ -177,6 +183,7 @@ class Pipeline:
 
     # --- reporting ----------------------------------------------------------
     def status(self) -> str:
+        """A short text report: people per niche and stage, and AI spend so far."""
         lines = ["People by stage:"]
         for r in self.db.all("SELECT c.niche, p.stage, COUNT(*) AS n FROM people p JOIN campaigns c "
                              "ON c.id = p.campaign_id GROUP BY c.niche, p.stage ORDER BY c.niche, p.stage"):

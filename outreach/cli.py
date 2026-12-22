@@ -29,6 +29,7 @@ from .sheet import Sheet
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Read the command typed in the terminal and run the matching step. Returns the exit code."""
     parser = argparse.ArgumentParser(prog="outreach", description="Podcast guest outreach pilot")
     parser.add_argument("-v", "--verbose", action="store_true", help="show more detail")
     sub = parser.add_subparsers(dest="command", required=True)

@@ -27,12 +27,15 @@ log = logging.getLogger(__name__)
 
 
 class Alerter:
+    """Sends alert emails (and optional Telegram messages) to you."""
     def __init__(self, settings: Settings, db: Database, gmail: Gmail):
+        """Keep the settings, database and Gmail connection used to send alerts."""
         self.s = settings
         self.db = db
         self.gmail = gmail
 
     def send(self, label: str, person, headline: str, their_message: str, thread_id: str) -> None:
+        """Email you an alert about one person: what happened, their message and a link to the thread."""
         camp = self.db.campaign(person["campaign_id"])
         subject = f"{label}: {person['name']} ({camp['niche']})"
         evidence = loads(person["evidence_json"])
@@ -62,6 +65,7 @@ class Alerter:
         log.info("Alert sent: %s", subject)
 
     def _telegram(self, text: str) -> None:
+        """Send a short copy of the alert to Telegram, if a bot is configured."""
         url = f"https://api.telegram.org/bot{self.s.telegram_bot_token}/sendMessage"
         try:
             requests.post(url, data={"chat_id": self.s.telegram_chat_id, "text": text}, timeout=15)

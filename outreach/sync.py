@@ -52,6 +52,7 @@ def shortlist(db: Database, settings: Settings) -> None:
 
 
 def push_candidates(db: Database, sheet: Sheet, facts: dict, templates: dict) -> None:
+    """Write the shortlist and everyone already contacted to the Candidates tab."""
     marks = ",".join("?" * len(CONTACTED_STAGES))
     people = db.all(
         f"SELECT p.*, c.niche FROM people p JOIN campaigns c ON c.id = p.campaign_id "
@@ -74,6 +75,7 @@ def push_candidates(db: Database, sheet: Sheet, facts: dict, templates: dict) ->
 
 
 def push_activity(db: Database, sheet: Sheet) -> None:
+    """Write every reply decision to the Activity tab, newest first."""
     rows = db.all("SELECT d.*, p.name, c.niche FROM decisions d JOIN people p ON p.id = d.person_id "
                   "JOIN campaigns c ON c.id = p.campaign_id ORDER BY d.at DESC")
     sheet.write_activity([[r["at"], r["name"], r["niche"], r["category"], round(r["confidence"], 2),

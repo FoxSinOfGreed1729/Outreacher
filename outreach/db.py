@@ -121,6 +121,7 @@ class Database:
     """Thin wrapper around sqlite3 with the few helpers the program needs."""
 
     def __init__(self, path: str | Path):
+        """Open (or create) the database file and make sure all tables exist."""
         self.conn = sqlite3.connect(str(path))
         self.conn.row_factory = sqlite3.Row  # rows behave like dicts
         self.conn.execute("PRAGMA foreign_keys = ON")
@@ -129,22 +130,27 @@ class Database:
 
     # --- generic helpers -------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
+        """Run one SQL statement and save the change straight away."""
         cur = self.conn.execute(sql, tuple(params))
         self.conn.commit()
         return cur
 
     def one(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Row | None:
+        """Run a query and return the first row, or None."""
         return self.conn.execute(sql, tuple(params)).fetchone()
 
     def all(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+        """Run a query and return every row."""
         return self.conn.execute(sql, tuple(params)).fetchall()
 
     # --- key/value store -------------------------------------------------
     def get_kv(self, key: str, default: str | None = None) -> str | None:
+        """Read a small saved value, such as the next allowed send time."""
         row = self.one("SELECT value FROM kv WHERE key = ?", (key,))
         return row["value"] if row else default
 
     def set_kv(self, key: str, value: str) -> None:
+        """Save a small value, replacing any earlier one."""
         self.execute(
             "INSERT INTO kv (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -168,6 +174,7 @@ class Database:
         return cur.lastrowid
 
     def campaign(self, campaign_id: int) -> sqlite3.Row:
+        """Return one campaign (niche) by its ID."""
         return self.one("SELECT * FROM campaigns WHERE id = ?", (campaign_id,))
 
     # --- people ----------------------------------------------------------
@@ -186,14 +193,17 @@ class Database:
         self.execute(f"UPDATE people SET {', '.join(cols)} WHERE id = ?", vals)
 
     def person(self, person_id: int) -> sqlite3.Row:
+        """Return one person by their ID."""
         return self.one("SELECT * FROM people WHERE id = ?", (person_id,))
 
     def people(self, where: str = "1=1", params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+        """Return everyone matching a condition, e.g. people("stage = 'approved'")."""
         return self.all(f"SELECT * FROM people WHERE {where} ORDER BY id", params)
 
     # --- messages and decisions -----------------------------------------
     def add_message(self, person_id: int, direction: str, kind: str, *, gmail_message_id: str | None,
                     gmail_thread_id: str | None, subject: str, body: str) -> int:
+        """Record an email we sent ('out') or received ('in'). Returns its row ID."""
         cur = self.execute(
             "INSERT INTO messages (person_id, direction, kind, gmail_message_id, gmail_thread_id, "
             "subject, body, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -202,10 +212,12 @@ class Database:
         return cur.lastrowid
 
     def message_seen(self, gmail_message_id: str) -> bool:
+        """True if this Gmail message is already recorded, so replies are handled only once."""
         return self.one("SELECT 1 FROM messages WHERE gmail_message_id = ?", (gmail_message_id,)) is not None
 
     def add_decision(self, message_id: int, person_id: int, category: str, confidence: float,
                      summary: str, action_taken: str, alerted_you: bool, details: dict) -> None:
+        """Record what the AI decided about a reply and what the program did."""
         self.execute(
             "INSERT INTO decisions (message_id, person_id, category, confidence, summary, "
             "action_taken, alerted_you, details_json, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -216,6 +228,7 @@ class Database:
     # --- usage -----------------------------------------------------------
     def log_usage(self, provider: str, purpose: str, input_tokens: int, output_tokens: int,
                   searches: int, est_cost_usd: float) -> None:
+        """Record one AI call and its estimated cost, for the spend report."""
         self.execute(
             "INSERT INTO usage (provider, purpose, input_tokens, output_tokens, searches, "
             "est_cost_usd, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
