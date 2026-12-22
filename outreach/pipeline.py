@@ -21,7 +21,8 @@ from .gmail import Gmail
 from .llm import Claude, Gemini
 from .replies import ReplyHandler
 from .sheet import Sheet
-from .sync import pull_approvals, push_activity, push_all_found, push_candidates, shortlist
+from .sync import (pull_approvals, pull_reviews, push_activity, push_all_found,
+                   push_candidates, shortlist)
 from .vetting import find_contact, vet_person
 
 log = logging.getLogger(__name__)
@@ -149,6 +150,9 @@ class Pipeline:
             self.db.set_kv(flag, "1")
         facts = self.sheet.facts()
         templates = self.sheet.templates()
+        edits = pull_reviews(self.db, self.sheet, facts, templates)
+        if edits:
+            log.info("%d edited email(s) read from the Sheet; your versions will be sent", edits)
         for p in self.db.people("stage IN ('shortlisted', 'approved') AND "
                                 "(personal_line IS NULL OR personal_line = '')"):
             log.info("Writing the custom line for %s", p["name"])

@@ -455,3 +455,53 @@ def test_human_decides_who_is_emailed(settings, db):
     # Untick before sending: back to shortlisted, not sent.
     pull_approvals(db, _TickSheet(approve={low: False}))
     assert sender.next_due() is None
+
+
+# ---------------------------------------------------------------------------
+# Review step: reasons and edited emails
+# ---------------------------------------------------------------------------
+class _RowsSheet:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def candidate_rows(self):
+        return self.rows
+
+
+def test_edited_preview_is_what_gets_sent(settings, db):
+    from outreach.emailing import preview
+    from outreach.sheet import PREVIEW_HEADER, REASON_HEADER
+    from outreach.sync import pull_reviews
+
+    gmail = FakeGmail()
+    pid = add_person(db, stage="approved")
+    original = preview(db.person(pid), FACTS, TEMPLATES)
+    assert original.startswith("Subject: Invitation to speak on The India Hour")
+
+    # Unchanged preview: nothing stored.
+    assert pull_reviews(db, _RowsSheet([{"ID": str(pid), PREVIEW_HEADER: original,
+                                        REASON_HEADER: "Great fit, writes on the Cholas"}]),
+                        FACTS, TEMPLATES) == 0
+    assert db.person(pid)["decision_reason"] == "Great fit, writes on the Cholas"
+    assert db.person(pid)["custom_body"] is None
+
+    edited = "Subject: A personal invitation\n\nDear Dr. Rao,\n\nI loved your talk.\n\nFox"
+    assert pull_reviews(db, _RowsSheet([{"ID": str(pid), PREVIEW_HEADER: edited}]),
+                        FACTS, TEMPLATES) == 1
+    Sender(settings, db, gmail).send_first(db.person(pid), "first", FACTS, TEMPLATES)
+    sent = gmail.sent_to(GUEST)[0]
+    assert sent["subject"] == "A personal invitation"
+    assert sent["body"] == "Dear Dr. Rao,\n\nI loved your talk.\n\nFox"
+
+
+def test_old_database_is_upgraded(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE people (id INTEGER PRIMARY KEY, campaign_id INTEGER, name TEXT, "
+                 "name_key TEXT, stage TEXT, updated_at TEXT)")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    cols = {r["name"] for r in db.all("PRAGMA table_info(people)")}
+    assert {"decision_reason", "custom_subject", "custom_body"} <= cols

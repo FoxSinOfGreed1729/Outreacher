@@ -184,43 +184,54 @@ Then:
 
 ## Running the pilot
 
-```bash
-source .venv/bin/activate
+The pilot runs in four stages. You check the work after stage 2 and before anything is sent in stage 3. Stage 4 runs on its own.
 
-outreach find --all          # about 1 hour: finds, vets and shortlists people for all 5 niches
-outreach find --niche "Corporate"   # or just one niche
+### Stages 1 and 2: find and vet (no emails)
+
+```bash
+source .venv/bin/activate    # or your own venv name
+outreach find --niche "Corporate"   # one niche
+outreach find --all                 # or every niche in the Briefs tab (about 1 hour)
 ```
 
-`outreach find` never sends email. It ends with a summary per niche.
+`outreach find` never sends email. It searches Google, vets each person by reading their public pages, and ends with a summary per niche.
 
 - **Candidates tab:** the shortlist, meaning people scoring at least `min_fit_score`.
-- **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, the vetter's reason, and how many pages it managed to open.
-
-**You decide who gets emailed.** The AI's score is only advice.
-
-- **All found tab:** tick **Add to shortlist** to move anyone into Candidates, even someone the AI scored low or rejected.
-- **Next `outreach sync`:** looks up contact details for the people you added and writes their email preview.
-- **Candidates tab:** tick **Approve** for each person who should get the invitation.
-
-Nobody receives a first email without your Approve tick, and that includes people suggested through a referral.
+- **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, the vetter's reason, and how many pages it managed to open. Tick **Add to shortlist** to move anyone into Candidates. The AI's score is only advice.
 
 To vet the same niche again after a change, add `--revet`. To also redo the searches, add `--replan`.
 
-Open the **Candidates** tab and tick **Approve** for about 10 people per niche. Each row shows:
+### Your review: approve, and check the email
 
-- the fit score and the reason for it
-- evidence links
-- the confirmed email
-- a preview of the exact email they'll get
+In the **Candidates** tab, each row has:
 
-People without a confirmed email get a LinkedIn draft that you can send by hand.
+| Column | What it's for |
+| --- | --- |
+| Background | Role, the vetter's reasoning, key facts and past appearances, to help you decide |
+| Approve | Tick to allow this person to be emailed. Leave it unticked to skip them |
+| Your reason (approve or not) | Optional note on why. It's saved so later versions can learn your taste |
+| Email preview | The exact email they'll get, subject line first. **Edit it here to change what is sent** |
+| Email, Evidence, LinkedIn | The confirmed address and sources. People without an email get a LinkedIn draft to send by hand |
+
+Then run:
 
 ```bash
-outreach sync                # reads your ticks and refreshes the Sheet
-outreach run                 # starts sending and handling replies; leave the terminal open
+outreach sync                # saves your ticks, reasons and edited emails; refreshes the Sheet
 ```
 
-`outreach run` keeps going until you press **Ctrl+C**. Your laptop needs to be on for it to send emails and catch replies, so start it each morning. All 50 first emails go out over about 4 days. Follow-ups continue for about 9 days after that.
+Edit an email **before** you tick Approve, then run `outreach sync`. That way the edited version is the one that goes out. Nobody gets a first email without your Approve tick, including people suggested through a referral.
+
+### Stages 3 and 4: send, and handle replies
+
+```bash
+outreach run                 # sends approved emails, follows up, answers replies; leave it open
+```
+
+`outreach run` keeps going until you press **Ctrl+C**. Your laptop needs to be on for it to send emails and catch replies, so start it each morning.
+
+- All 50 first emails go out over about 4 days, and follow-ups continue for about 9 days after that.
+- Replies are handled automatically, as described above, and you're alerted for every yes.
+- It re-reads the Sheet every 10 minutes, so new approvals are picked up while it runs.
 
 Useful commands while it runs, in a second terminal:
 

@@ -7,8 +7,9 @@ Tabs
 Briefs       one row per niche: who you want and who to exclude (you edit)
 Templates    the emails, with {placeholders} (you edit)
 Fact sheet   facts about the show the AI may use in answers (you edit)
-Candidates   the shortlist; tick Approve for people to contact (program writes,
-             you tick)
+Candidates   the shortlist, with a short background on each person. You tick
+             Approve, can note your reason (kept for improving the AI later),
+             and can edit the email preview: your edited text is what is sent.
 Activity     every reply received and what the AI did about it (program writes)
 All found    everyone the search found, including people below the score
              cut-off or rejected, with their score and the reason (program
@@ -28,10 +29,11 @@ from .google_auth import get_credentials
 BRIEF_HEADERS = ["Niche", "Ideal guest", "Must have", "Exclude", "Guests wanted", "Notes"]
 TEMPLATE_HEADERS = ["Key", "Subject", "Body"]
 FACT_HEADERS = ["Field", "Value"]
+REASON_HEADER = "Your reason (approve or not)"
+PREVIEW_HEADER = "Email preview (edit to change what is sent)"
 CANDIDATE_HEADERS = [
-    "ID", "Niche", "Name", "Role", "Organisation", "Fit score", "Appearances", "Why they fit",
-    "Email", "Email found on", "LinkedIn", "Evidence", "Approve", "Stage", "Email preview",
-    "LinkedIn draft",
+    "ID", "Niche", "Name", "Fit score", "Background", "Approve", REASON_HEADER, PREVIEW_HEADER,
+    "Email", "Email found on", "LinkedIn", "Evidence", "Appearances", "Stage", "LinkedIn draft",
 ]
 APPROVE_COL = CANDIDATE_HEADERS.index("Approve")
 ALL_FOUND_HEADERS = ["ID", "Niche", "Name", "Role", "Organisation", "Stage", "Fit score",
@@ -151,6 +153,13 @@ class Sheet:
     def approvals(self) -> dict[int, bool]:
         """Map candidate ID -> whether you ticked Approve in the Candidates tab."""
         return self._ticks("Candidates", "Approve")
+
+    def candidate_rows(self) -> list[dict]:
+        """Every row of the Candidates tab as a dict, to read your reasons and edits."""
+        try:
+            return [r for r in _as_dicts(self._read("Candidates")) if str(r.get("ID", "")).isdigit()]
+        except Exception:
+            return []
 
     def shortlist_ticks(self) -> dict[int, bool]:
         """Map person ID -> whether you ticked "Add to shortlist" in the All found tab."""

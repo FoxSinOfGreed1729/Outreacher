@@ -122,15 +122,37 @@ def write_personal_parts(db: Database, claude: Claude, person_id: int, facts: di
                      linkedin_draft=out["linkedin_message"].strip())
 
 
-def preview(person, facts: dict, templates: dict) -> str:
-    """The first email exactly as it will be sent, for the Sheet's preview column."""
+def first_email(person, facts: dict, templates: dict, referrer: str = "") -> tuple[str, str]:
+    """
+    The first email for this person as (subject, body), exactly as it will be
+    sent. If you edited the preview in the Sheet, your version is used.
+    """
+    key = "referral_first_email" if person["referred_by"] else "first_email"
+    t = templates[key]
+    values = template_values(person, facts, referrer_name=referrer)
+    subject = person["custom_subject"] or render(t["Subject"], values)
+    body = person["custom_body"] or render(t["Body"], values)
+    return subject, body
+
+
+def preview(person, facts: dict, templates: dict, referrer: str = "") -> str:
+    """The first email exactly as it will be sent, shown as "Subject: ..." then the body."""
     if not person["personal_line"]:
         return ""
     key = "referral_first_email" if person["referred_by"] else "first_email"
-    t = templates.get(key)
-    if not t:
+    if key not in templates:
         return ""
-    return render(t["Body"], template_values(person, facts, referrer_name=""))
+    subject, body = first_email(person, facts, templates, referrer)
+    return f"Subject: {subject}\n\n{body}"
+
+
+def parse_preview(text: str) -> tuple[str, str]:
+    """Split a preview cell back into (subject, body). Subject is "" if the line is missing."""
+    text = (text or "").replace("\r\n", "\n").strip()
+    if text.lower().startswith("subject:"):
+        first, _, rest = text.partition("\n")
+        return first[len("subject:"):].strip(), rest.strip()
+    return "", text
 
 
 # ---------------------------------------------------------------------------
@@ -217,12 +239,8 @@ class Sender:
     # --- the actual sends --------------------------------------------------
     def send_first(self, person, kind: str, facts: dict, templates: dict) -> None:
         """Send the first invitation (or a referral invitation) and schedule the first follow-up."""
-        key = "referral_first_email" if kind == "referral_first" else "first_email"
-        t = templates[key]
         referrer = self.db.person(person["referred_by"])["name"] if person["referred_by"] else ""
-        values = template_values(person, facts, referrer_name=referrer)
-        subject = render(t["Subject"], values)
-        body = render(t["Body"], values)
+        subject, body = first_email(person, facts, templates, referrer)
         msg_id, thread_id = self.gmail.send(to=person["email"], subject=subject, body=body,
                                             from_name=facts.get("sender_name", ""))
         self.db.add_message(person["id"], "out", kind, gmail_message_id=msg_id,

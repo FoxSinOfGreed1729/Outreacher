@@ -65,6 +65,9 @@ CREATE TABLE IF NOT EXISTS people (
     next_followup_at   TEXT,               -- when the next follow-up is due
     auto_replies_sent  INTEGER DEFAULT 0,
     notes              TEXT,
+    decision_reason    TEXT,               -- your reason for approving or not (kept for later)
+    custom_subject     TEXT,               -- your edited subject, if you changed the preview
+    custom_body        TEXT,               -- your edited email text, if you changed the preview
     updated_at         TEXT NOT NULL,
     UNIQUE (campaign_id, name_key)
 );
@@ -126,7 +129,18 @@ class Database:
         self.conn.row_factory = sqlite3.Row  # rows behave like dicts
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
+        self._add_missing_columns()
         self.conn.commit()
+
+    def _add_missing_columns(self) -> None:
+        """
+        Upgrade a database made by an older version of the program: add any
+        column it lacks, keeping all existing data.
+        """
+        have = {r["name"] for r in self.conn.execute("PRAGMA table_info(people)")}
+        for col in ("decision_reason", "custom_subject", "custom_body"):
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE people ADD COLUMN {col} TEXT")
 
     # --- generic helpers -------------------------------------------------
     def execute(self, sql: str, params: Iterable[Any] = ()) -> sqlite3.Cursor:
