@@ -65,7 +65,7 @@ There are a few more safety rules:
 | Claude API (planning, vetting, writing, replies) | About $2 to $4 for the whole pilot |
 | Gemini API | Searches are free up to 5,000 a month, so you pay only for tokens: about $1 to $2 |
 | Gmail, Google Sheets, Google Cloud | Free |
-| **Upfront** | Load $5 of Claude credit and $5 of Gemini credit. Most of it will be left over |
+| **Upfront** | Load $5 of Claude credit and the minimum Gemini prepayment (₹500). Most of it will be left over |
 
 `outreach status` shows the estimated spend so far.
 
@@ -107,14 +107,17 @@ outreach --help              # should list the commands
 ### 2. Get a Claude API key
 
 1. Sign in at <https://platform.claude.com>.
-2. Open **Billing**, click **Buy credits**, and add $5.
-3. Open **API keys** and click **Create key**. Name it `outreacher` and copy the key. It's shown only once.
+2. Open **Billing**, click **Buy credits**, and add $5. Leave auto-reload off so spending can't go past what you've loaded. $5 covers the whole pilot.
+3. Open **API keys** and click **Create key**.
+4. When asked where you'll use the key, choose **Somewhere else**, even though the program runs on your laptop. The other option signs you in without a key, but this program needs one.
+5. Name the key `outreacher-pilot` and copy it straight away. Claude shows the full key only once.
 
 ### 3. Get a Gemini API key
 
 1. Sign in at <https://aistudio.google.com> with your Google account.
-2. Click **Get API key**, then **Create API key**, and copy it.
-3. Next to the key's project, click **Set up billing**, choose India, add a payment method, and prepay $5. The paid tier keeps your prompts out of Google's product training and gives higher rate limits.
+2. Click **Get API key**. You can use the default key AI Studio creates (for example `OutreacherPilot`), or click **Create API key**. Copy it.
+3. Next to the key's project, click **Set up billing**, choose India, add a payment method, and prepay the minimum, which was ₹500 in December 2026. The paid tier keeps your prompts out of Google's product training and gives higher rate limits.
+4. Check that the key's project shows **Paid tier** in AI Studio. The Google searches this program runs don't work on the free tier.
 
 ### 4. Add your keys and settings
 
