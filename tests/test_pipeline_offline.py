@@ -313,9 +313,11 @@ def test_referral_creates_new_invite(settings, db):
                                                        referral_email="sen@iisc.ac.in")]})
     handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
     new = db.one("SELECT * FROM people WHERE email = 'sen@iisc.ac.in'")
-    assert new["stage"] == "approved" and new["referred_by"] == pid
+    assert new["stage"] == "shortlisted" and new["referred_by"] == pid
 
     sender = Sender(settings, db, gmail)
+    assert sender.next_due() is None  # not emailed until you approve
+    db.update_person(new["id"], stage="approved")
     person, kind = sender.next_due()
     assert kind == "referral_first"
     sender.send_first(person, kind, FACTS, TEMPLATES)
@@ -413,4 +415,43 @@ def test_vetter_records_pages_and_low_scores_stay_visible(settings, db):
 
     push_all_found(db, FakeSheet())
     row = FakeSheet.rows[0]
-    assert row[2] == "Pawan Kumar" and row[6] == 45 and "Pages opened: 0" in row[8]
+    assert row[2] == "Pawan Kumar" and row[6] == 45 and row[7] is False and "Pages opened: 0" in row[9]
+
+
+class _TickSheet:
+    """Fake Sheet returning fixed ticks."""
+
+    def __init__(self, shortlist=None, approve=None):
+        self._s, self._a = shortlist or {}, approve or {}
+
+    def shortlist_ticks(self):
+        return self._s
+
+    def approvals(self):
+        return self._a
+
+
+def test_human_decides_who_is_emailed(settings, db):
+    from outreach.sync import pull_approvals
+
+    gmail = FakeGmail()
+    low = add_person(db, stage="vetted", email="low@x.in", name="Low Score", key="low score")
+    db.update_person(low, fit_score=30)
+    rejected = add_person(db, stage="rejected", email="rej@x.in", name="Rejected", key="rejected")
+    sender = Sender(settings, db, gmail)
+    assert sender.next_due() is None  # nobody approved, nobody emailed
+
+    # Tick "Add to shortlist" in All found: moved to Candidates, still not emailable.
+    pull_approvals(db, _TickSheet(shortlist={low: True, rejected: False}))
+    assert db.person(low)["stage"] == "shortlisted"
+    assert db.person(rejected)["stage"] == "rejected"
+    assert sender.next_due() is None
+
+    # Tick Approve in Candidates: now it can be sent.
+    pull_approvals(db, _TickSheet(approve={low: True}))
+    person, kind = sender.next_due()
+    assert person["id"] == low and kind == "first"
+
+    # Untick before sending: back to shortlisted, not sent.
+    pull_approvals(db, _TickSheet(approve={low: False}))
+    assert sender.next_due() is None

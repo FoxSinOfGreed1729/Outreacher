@@ -11,7 +11,9 @@ Candidates   the shortlist; tick Approve for people to contact (program writes,
              you tick)
 Activity     every reply received and what the AI did about it (program writes)
 All found    everyone the search found, including people below the score
-             cut-off or rejected, with their score and the reason (program writes)
+             cut-off or rejected, with their score and the reason (program
+             writes). Tick "Add to shortlist" to move someone the AI scored low
+             into Candidates, where you can then approve them like anyone else.
 
 ``outreach init-sheet`` creates all tabs with starter content.
 """
@@ -33,7 +35,9 @@ CANDIDATE_HEADERS = [
 ]
 APPROVE_COL = CANDIDATE_HEADERS.index("Approve")
 ALL_FOUND_HEADERS = ["ID", "Niche", "Name", "Role", "Organisation", "Stage", "Fit score",
-                     "Why (vetter)", "Notes", "Found because", "Email", "LinkedIn", "Source pages"]
+                     "Add to shortlist", "Why (vetter)", "Notes", "Found because", "Email",
+                     "LinkedIn", "Source pages"]
+SHORTLIST_COL = ALL_FOUND_HEADERS.index("Add to shortlist")
 ACTIVITY_HEADERS = ["When (UTC)", "Name", "Niche", "Reply type", "Confidence", "Summary",
                     "Action taken", "Alerted you"]
 
@@ -145,11 +149,23 @@ class Sheet:
                 if r.get("Field")}
 
     def approvals(self) -> dict[int, bool]:
-        """Map candidate ID -> whether you ticked Approve."""
+        """Map candidate ID -> whether you ticked Approve in the Candidates tab."""
+        return self._ticks("Candidates", "Approve")
+
+    def shortlist_ticks(self) -> dict[int, bool]:
+        """Map person ID -> whether you ticked "Add to shortlist" in the All found tab."""
+        return self._ticks("All found", "Add to shortlist")
+
+    def _ticks(self, tab: str, column: str) -> dict[int, bool]:
+        """Read a tick-box column, keyed by the ID column. A missing tab reads as no ticks."""
+        try:
+            rows = self._read(f"'{tab}'")
+        except Exception:
+            return {}
         result = {}
-        for r in _as_dicts(self._read("Candidates")):
+        for r in _as_dicts(rows):
             if str(r.get("ID", "")).isdigit():
-                result[int(r["ID"])] = str(r.get("Approve", "")).strip().upper() in ("TRUE", "YES", "Y", "1")
+                result[int(r["ID"])] = str(r.get(column, "")).strip().upper() in ("TRUE", "YES", "Y", "1")
         return result
 
     # --- writing results ---------------------------------------------------
@@ -165,6 +181,8 @@ class Sheet:
         self._ensure_tab("All found")
         self.api.values().clear(spreadsheetId=self.sheet_id, range="'All found'").execute()
         self._write("'All found'", [ALL_FOUND_HEADERS] + rows)
+        if rows:
+            self._checkboxes("All found", SHORTLIST_COL, 1, len(rows) + 1)
 
     def write_activity(self, rows: list[list]) -> None:
         """Replace the Activity tab with the latest list of reply decisions."""

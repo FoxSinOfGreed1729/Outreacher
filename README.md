@@ -45,7 +45,7 @@ Briefs (Sheet) -> Planner (Claude) -> Finder (Gemini + Google) -> Vetter (Claude
 | Busy, try later | Thanks them and sends one nudge on the date they gave | No |
 | No | Sends your thank-you template and closes the conversation | No |
 | Please don't email me | Closes quietly and never emails them again | No |
-| Referral ("write to my colleague...") | Thanks them and invites the colleague, mentioning who referred them | Only if no email was given |
+| Referral ("write to my colleague...") | Thanks them and adds the colleague to Candidates. Once you approve, the colleague gets an invitation that mentions who referred them | Only if no email was given |
 | Out of office | Moves the next follow-up to after they return | No |
 | Bounce | Marks the address as bad | No |
 | Anything unclear (confidence below 0.85) | Sends nothing | Yes |
@@ -195,6 +195,14 @@ outreach find --niche "Corporate"   # or just one niche
 
 - **Candidates tab:** the shortlist, meaning people scoring at least `min_fit_score`.
 - **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, the vetter's reason, and how many pages it managed to open.
+
+**You decide who gets emailed.** The AI's score is only advice.
+
+- **All found tab:** tick **Add to shortlist** to move anyone into Candidates, even someone the AI scored low or rejected.
+- **Next `outreach sync`:** looks up contact details for the people you added and writes their email preview.
+- **Candidates tab:** tick **Approve** for each person who should get the invitation.
+
+Nobody receives a first email without your Approve tick, and that includes people suggested through a referral.
 
 To vet the same niche again after a change, add `--revet`. To also redo the searches, add `--replan`.
 

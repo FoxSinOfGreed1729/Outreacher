@@ -108,6 +108,7 @@ class Pipeline:
             for p in need_contact:
                 log.info("Looking for contact details: %s", p["name"])
                 find_contact(self.db, self.gemini, p["id"])
+                self.db.set_kv(f"contact_searched:{p['id']}", "1")
 
         shortlist(self.db, self.s)
         self.sync()
@@ -137,6 +138,15 @@ class Pipeline:
         changed = pull_approvals(self.db, self.sheet)
         if changed:
             log.info("%d approval change(s) read from the Sheet", changed)
+        # Contact lookup for anyone shortlisted without a confirmed email, such as
+        # people you added from the All found tab. Each person is searched once.
+        for p in self.db.people("stage = 'shortlisted' AND email_verified = 0"):
+            flag = f"contact_searched:{p['id']}"
+            if self.db.get_kv(flag):
+                continue
+            log.info("Looking for contact details: %s", p["name"])
+            find_contact(self.db, self.gemini, p["id"])
+            self.db.set_kv(flag, "1")
         facts = self.sheet.facts()
         templates = self.sheet.templates()
         for p in self.db.people("stage IN ('shortlisted', 'approved') AND "

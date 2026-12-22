@@ -21,7 +21,8 @@ started and looks for new messages. For each new reply:
    - Later: thank them and schedule one nudge for the date they named.
    - No: send your thank-you template and close.
    - Unsubscribe: close quietly, never email again.
-   - Referral: thank them and invite the person they suggested.
+   - Referral: thank them and add the person they suggested to Candidates,
+     to be invited once you approve.
    - Out of office: push the next follow-up to after they return.
 """
 
@@ -364,20 +365,21 @@ class ReplyHandler:
 
         self._template_reply(person, "referral_ack", facts, templates)
         self.db.update_person(person["id"], stage="closed")
-        # Add the referred person; the Sender emails them in the normal queue,
-        # mentioning who referred them. Their email came from a real person, so
-        # it counts as verified.
+        # Add the referred person to the Candidates tab. Like everyone else, they
+        # are emailed only after you tick Approve; the invitation then mentions
+        # who referred them. Their email came from a real person, so it counts
+        # as verified.
         key = name_key(ref_name) or ref_email
         self.db.execute(
             "INSERT OR IGNORE INTO people (campaign_id, name, name_key, role, organisation, "
             "found_reason, stage, email, email_source_url, email_verified, referred_by, "
             "greeting_name, personal_line, fit_score, updated_at) "
-            "VALUES (?, ?, ?, '', '', ?, 'approved', ?, 'referral', 1, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, '', '', ?, 'shortlisted', ?, 'referral', 1, ?, ?, ?, ?, ?)",
             # personal_line is a placeholder "-": the referral template does not use it,
             # but the Sender only picks people whose personal_line is filled in.
             (person["campaign_id"], ref_name, key, f"Referred by {person['name']}", ref_email,
              person["id"], ref_name, "-", person["fit_score"] or 0, now_iso()))
-        return f"Thanked them; {ref_name} will be invited", False
+        return f"Thanked them; {ref_name} added to Candidates for your approval", False
 
 
 def _is_bounce(msg: GmailMessage) -> bool:

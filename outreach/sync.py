@@ -3,8 +3,14 @@ Keeping the Google Sheet and the database in step.
 
 push_candidates  writes the shortlist (top people per niche) to the
                  Candidates tab, keeping your existing ticks.
-pull_approvals   reads your ticks in the Approve column and moves people to
-                 "approved" (or back, if you untick before they are emailed).
+pull_approvals   reads your ticks and applies them:
+                 - "Add to shortlist" in All found moves anyone (even a low
+                   score or a rejection) into the Candidates tab. The AI's
+                   score is advice; your tick decides.
+                 - "Approve" in Candidates moves a shortlisted person to
+                   "approved" (or back, if you untick before they are emailed).
+                 Only "approved" people are ever sent a first email, so nobody
+                 is emailed without your tick in Candidates.
 push_activity    writes every reply decision to the Activity tab.
 push_all_found   writes everyone found, with scores and reasons, to the All
                  found tab, so you can see who did not make the shortlist and why.
@@ -25,6 +31,13 @@ CONTACTED_STAGES = ("approved", "emailed", "replied", "later", "yes", "no", "nee
 def pull_approvals(db: Database, sheet: Sheet) -> int:
     """Apply your ticks from the Sheet. Returns how many people changed."""
     changed = 0
+    # 1. People you pulled into the shortlist yourself from the All found tab.
+    for person_id, ticked in sheet.shortlist_ticks().items():
+        p = db.person(person_id)
+        if p and ticked and p["stage"] in ("found", "vetted", "rejected"):
+            db.update_person(person_id, stage="shortlisted")
+            changed += 1
+    # 2. Approvals in the Candidates tab.
     for person_id, approved in sheet.approvals().items():
         p = db.person(person_id)
         if not p:
@@ -91,7 +104,9 @@ def push_all_found(db: Database, sheet: Sheet) -> None:
                     "ORDER BY c.niche, COALESCE(p.fit_score, -1) DESC")
     sheet.write_all_found([[
         p["id"], p["niche"], p["name"], p["role"] or "", p["organisation"] or "", p["stage"],
-        "" if p["fit_score"] is None else p["fit_score"], p["reason"] or "", p["notes"] or "",
+        "" if p["fit_score"] is None else p["fit_score"],
+        p["stage"] not in ("found", "vetted", "rejected"),  # "Add to shortlist" tick
+        p["reason"] or "", p["notes"] or "",
         p["found_reason"] or "", p["email"] or "", p["linkedin_url"] or "",
         "\n".join(loads(p["source_urls_json"])[:4]),
     ] for p in people])
