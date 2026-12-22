@@ -29,7 +29,10 @@ job titles, institutions, cities, events (TEDx, conferences, book launches),
 media (podcasts, TV debates, YouTube interviews) and phrasings. Prefer
 queries that return pages naming specific people, such as institute faculty
 pages, speaker lists, author pages, news articles and interview listings.
-Do not include LinkedIn login pages or paywalled sources."""
+Keep each query short and natural (about 4 to 8 words), like something a
+person would type. Do not use site:, OR, or quoted phrases, which make
+Google return too few results. Do not target LinkedIn login pages or
+paywalled sources."""
 
 PLANNER_SCHEMA = {
     "type": "object",
@@ -112,6 +115,7 @@ def find_people(db: Database, gemini: Gemini, campaign_id: int) -> int:
             continue
         if not isinstance(people, list):
             continue
+        log.info("    %d name(s), %d source page(s)", len(people), len(result.sources))
         for person in people:
             if not isinstance(person, dict) or not person.get("name"):
                 continue

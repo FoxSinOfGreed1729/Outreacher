@@ -357,3 +357,60 @@ def test_replies_are_handled_once(settings, db):
     h.check_all(FACTS, TEMPLATES)
     h.check_all(FACTS, TEMPLATES)  # second pass must not re-handle
     assert claude.calls == ["classifier"]
+
+
+# ---------------------------------------------------------------------------
+# Vetting visibility (added after the first live run)
+# ---------------------------------------------------------------------------
+class _Block:
+    def __init__(self, type_, content=None):
+        self.type = type_
+        self.content = content
+
+
+class _Err:
+    type = "web_fetch_tool_result_error"
+    error_code = "url_not_accessible"
+
+
+class _Ok:
+    type = "web_fetch_result"
+
+
+def test_fetch_counting():
+    from outreach.llm import Claude
+    c = Claude.__new__(Claude)  # skip the API-key check; only the counter is tested
+    c.last_fetch = {"opened": 0, "failed": 0, "errors": []}
+    c._count_fetches([_Block("text"), _Block("web_fetch_tool_result", _Ok()),
+                      _Block("web_fetch_tool_result", _Err())])
+    assert c.last_fetch == {"opened": 1, "failed": 1, "errors": ["url_not_accessible"]}
+
+
+def test_vetter_records_pages_and_low_scores_stay_visible(settings, db):
+    from outreach.sync import push_all_found
+    from outreach.vetting import vet_person
+
+    cid = db.upsert_campaign("Corporate", {"Niche": "Corporate"})
+    _save_found(db, cid, {"name": "Pawan Kumar", "role": "CEO", "organisation": "Skyroot"},
+                ["https://skyroot.in/about"])
+    pid = db.one("SELECT id FROM people")["id"]
+    verdict = dict(confident_same_person=True, disqualified=False, disqualify_reason="", fit_score=45,
+                   reason="Relevant but little public speaking.", role="CEO", organisation="Skyroot",
+                   evidence=[], appearances=[], email="", email_source_url="", linkedin_url="")
+    claude = FakeClaude({"vetter": [verdict]})
+    claude.last_fetch = {"opened": 0, "failed": 2, "errors": ["url_not_accessible", "url_not_accessible"]}
+    vet_person(db, claude, pid, 3)
+
+    p = db.person(pid)
+    assert p["stage"] == "vetted" and p["fit_score"] == 45
+    assert "Pages opened: 0, failed: 2 (url_not_accessible)" in p["notes"]
+
+    class FakeSheet:
+        rows = None
+
+        def write_all_found(self, rows):
+            FakeSheet.rows = rows
+
+    push_all_found(db, FakeSheet())
+    row = FakeSheet.rows[0]
+    assert row[2] == "Pawan Kumar" and row[6] == 45 and "Pages opened: 0" in row[8]

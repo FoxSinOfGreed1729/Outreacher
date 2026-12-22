@@ -188,7 +188,15 @@ Then:
 source .venv/bin/activate
 
 outreach find --all          # about 1 hour: finds, vets and shortlists people for all 5 niches
+outreach find --niche "Corporate"   # or just one niche
 ```
+
+`outreach find` never sends email. It ends with a summary per niche.
+
+- **Candidates tab:** the shortlist, meaning people scoring at least `min_fit_score`.
+- **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, the vetter's reason, and how many pages it managed to open.
+
+To vet the same niche again after a change, add `--revet`. To also redo the searches, add `--replan`.
 
 Open the **Candidates** tab and tick **Approve** for about 10 people per niche. Each row shows:
 

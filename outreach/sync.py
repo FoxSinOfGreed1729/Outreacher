@@ -6,6 +6,8 @@ push_candidates  writes the shortlist (top people per niche) to the
 pull_approvals   reads your ticks in the Approve column and moves people to
                  "approved" (or back, if you untick before they are emailed).
 push_activity    writes every reply decision to the Activity tab.
+push_all_found   writes everyone found, with scores and reasons, to the All
+                 found tab, so you can see who did not make the shortlist and why.
 """
 
 from __future__ import annotations
@@ -81,3 +83,15 @@ def push_activity(db: Database, sheet: Sheet) -> None:
     sheet.write_activity([[r["at"], r["name"], r["niche"], r["category"], round(r["confidence"], 2),
                            r["summary"] or "", r["action_taken"], "yes" if r["alerted_you"] else "no"]
                           for r in rows])
+
+
+def push_all_found(db: Database, sheet: Sheet) -> None:
+    """Write every person found, best scores first, to the All found tab."""
+    people = db.all("SELECT p.*, c.niche FROM people p JOIN campaigns c ON c.id = p.campaign_id "
+                    "ORDER BY c.niche, COALESCE(p.fit_score, -1) DESC")
+    sheet.write_all_found([[
+        p["id"], p["niche"], p["name"], p["role"] or "", p["organisation"] or "", p["stage"],
+        "" if p["fit_score"] is None else p["fit_score"], p["reason"] or "", p["notes"] or "",
+        p["found_reason"] or "", p["email"] or "", p["linkedin_url"] or "",
+        "\n".join(loads(p["source_urls_json"])[:4]),
+    ] for p in people])

@@ -52,6 +52,10 @@ class Claude:
         self.db = db
         # The SDK retries rate limits and network errors twice on its own.
         self.client = anthropic.Anthropic(api_key=settings.anthropic_api_key, max_retries=3)
+        # How the most recent call's page opening went: pages opened, pages that
+        # failed, and the error codes. The Vetter reports this so you can see
+        # whether a score was based on real pages or only on the search snippet.
+        self.last_fetch: dict = {"opened": 0, "failed": 0, "errors": []}
 
     def json(self, *, purpose: str, system: str, prompt: str, schema: dict,
              fetch_pages: int = 0, effort: str = "low", max_tokens: int = 8000) -> dict:
@@ -78,6 +82,7 @@ class Claude:
         messages: list[dict] = [{"role": "user", "content": prompt}]
         total_in = total_out = 0
         response = None
+        self.last_fetch = {"opened": 0, "failed": 0, "errors": []}
 
         # A turn that uses server tools can pause part-way ("pause_turn").
         # We hand the partial turn back and let it continue, a few times at most.
@@ -103,6 +108,7 @@ class Claude:
 
             total_in += response.usage.input_tokens
             total_out += response.usage.output_tokens
+            self._count_fetches(response.content)
             if response.stop_reason == "pause_turn":
                 messages.append({"role": "assistant", "content": response.content})
                 continue
@@ -126,6 +132,18 @@ class Claude:
             return json.loads(texts[-1])
         except json.JSONDecodeError as exc:
             raise AIError(f"Claude's {purpose} answer was not valid JSON") from exc
+
+
+    def _count_fetches(self, content) -> None:
+        """Count the pages Claude opened, and the ones it could not open, in one response."""
+        for block in content:
+            if block.type != "web_fetch_tool_result":
+                continue
+            if getattr(block.content, "type", "") == "web_fetch_tool_result_error":
+                self.last_fetch["failed"] += 1
+                self.last_fetch["errors"].append(getattr(block.content, "error_code", "unknown"))
+            else:
+                self.last_fetch["opened"] += 1
 
 
 # ---------------------------------------------------------------------------
@@ -200,15 +218,24 @@ class Gemini:
 def resolve_redirect(url: str) -> str:
     """
     Google returns its sources as short-lived redirect links. Follow the
-    redirect once to get the real page address we can store and reopen later.
+    redirect to get the real page address, which Claude can open and which
+    still works later. Tries a quick HEAD request first, then a normal GET.
     """
     if "grounding-api-redirect" not in url:
         return url
+    headers = {"User-Agent": "Mozilla/5.0 (outreach-pilot)"}
     try:
-        resp = requests.head(url, allow_redirects=False, timeout=10)
-        return resp.headers.get("Location", url)
+        resp = requests.head(url, allow_redirects=False, timeout=10, headers=headers)
+        if resp.headers.get("Location"):
+            return resp.headers["Location"]
+        resp = requests.get(url, allow_redirects=True, timeout=15, headers=headers, stream=True)
+        resp.close()
+        if "grounding-api-redirect" not in resp.url:
+            return resp.url
     except requests.RequestException:
-        return url
+        pass
+    log.debug("Could not resolve Google redirect link: %s", url)
+    return url
 
 
 def extract_json(text: str) -> Any:

@@ -21,7 +21,7 @@ from .gmail import Gmail
 from .llm import Claude, Gemini
 from .replies import ReplyHandler
 from .sheet import Sheet
-from .sync import pull_approvals, push_activity, push_candidates, shortlist
+from .sync import pull_approvals, push_activity, push_all_found, push_candidates, shortlist
 from .vetting import find_contact, vet_person
 
 log = logging.getLogger(__name__)
@@ -66,8 +66,12 @@ class Pipeline:
         return self._sheet
 
     # --- step 1: finding and vetting --------------------------------------
-    def find(self, niche: str | None = None, replan: bool = False) -> None:
-        """Plan, search, vet and shortlist one niche (or all niches in the Briefs tab)."""
+    def find(self, niche: str | None = None, replan: bool = False, revet: bool = False) -> None:
+        """
+        Plan, search, vet and shortlist one niche (or all niches in the Briefs tab).
+        Never sends email. ``replan`` redoes the searches; ``revet`` vets again
+        everyone already vetted in the niche (for example after a fix).
+        """
         briefs = self.sheet.briefs()
         if niche:
             briefs = [b for b in briefs if b["Niche"].strip().lower() == niche.strip().lower()]
@@ -88,6 +92,10 @@ class Pipeline:
             else:
                 log.info("Searches already done for this niche (use --replan to redo)")
 
+            if revet:
+                # Send already-vetted (but not yet approved or contacted) people back to vetting.
+                self.db.execute("UPDATE people SET stage = 'found' WHERE campaign_id = ? "
+                                "AND stage IN ('vetted', 'rejected', 'shortlisted')", (cid,))
             todo = self.db.people("campaign_id = ? AND stage = 'found'", (cid,))
             for i, p in enumerate(todo, 1):
                 log.info("Vetting %d/%d: %s", i, len(todo), p["name"])
@@ -103,6 +111,25 @@ class Pipeline:
 
         shortlist(self.db, self.s)
         self.sync()
+        self._log_find_summary([b["Niche"].strip() for b in briefs])
+
+    def _log_find_summary(self, niches: list[str]) -> None:
+        """Say plainly what the run produced, per niche, and where to look."""
+        for name in niches:
+            camp = self.db.one("SELECT id FROM campaigns WHERE niche = ?", (name,))
+            if not camp:
+                continue
+            counts = {r["stage"]: r["n"] for r in self.db.all(
+                "SELECT stage, COUNT(*) AS n FROM people WHERE campaign_id = ? GROUP BY stage",
+                (camp["id"],))}
+            total = sum(counts.values())
+            below = self.db.one("SELECT COUNT(*) AS n FROM people WHERE campaign_id = ? AND stage = 'vetted' "
+                                "AND fit_score < ?", (camp["id"], self.s.min_fit_score))["n"]
+            log.info("Summary for %s: %d found, %d shortlisted, %d below the cut-off of %d, "
+                     "%d rejected (identity unclear or excluded).", name, total,
+                     counts.get("shortlisted", 0), below, self.s.min_fit_score, counts.get("rejected", 0))
+        log.info("Shortlist is in the Candidates tab; everyone found, with scores and reasons, "
+                 "is in the All found tab. No emails were sent.")
 
     # --- step 2: your approvals and the email previews --------------------
     def sync(self) -> None:
@@ -118,6 +145,7 @@ class Pipeline:
             write_personal_parts(self.db, self.claude, p["id"], facts)
         push_candidates(self.db, self.sheet, facts, templates)
         push_activity(self.db, self.sheet)
+        push_all_found(self.db, self.sheet)
 
     # --- step 3: sending and replies --------------------------------------
     def tick(self, check_replies: bool) -> None:

@@ -5,6 +5,7 @@ The `outreach` command.
     outreach init-sheet             create the Google Sheet with starter content
     outreach find --all             find and vet people for every niche
     outreach find --niche "Indian history"
+    outreach find --niche "Corporate" --revet   vet the same people again
     outreach sync                   read your approvals, refresh the Sheet
     outreach test --to you@x.com    send one test invitation to yourself
     outreach check                  check replies and send one due email, once
@@ -41,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--niche", help="one niche, exactly as written in the Briefs tab")
     group.add_argument("--all", action="store_true", help="every niche in the Briefs tab")
     f.add_argument("--replan", action="store_true", help="redo the searches for the niche")
+    f.add_argument("--revet", action="store_true",
+                   help="vet again everyone already vetted (not approved or contacted)")
     sub.add_parser("sync", help="read approvals and refresh the Sheet")
     t = sub.add_parser("test", help="send one test invitation to yourself")
     t.add_argument("--to", required=True, help="an address of yours to receive the test")
@@ -53,8 +56,12 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
     # Keep library chatter out of the normal output.
-    for noisy in ("googleapiclient", "httpx", "google_genai", "urllib3"):
+    for noisy in ("googleapiclient", "httpx", "httpcore", "anthropic", "google_genai", "urllib3"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    if not args.verbose:
+        # Some libraries log every web request; hide those lines unless -v is used.
+        for handler in logging.getLogger().handlers:
+            handler.addFilter(lambda record: not record.getMessage().startswith("HTTP Request:"))
 
     settings = load_settings(".")
     try:
@@ -67,7 +74,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Created the Sheet: https://docs.google.com/spreadsheets/d/{sheet_id}")
             print("Its ID was saved in config.yaml. Fill in the Fact sheet tab next.")
         elif args.command == "find":
-            Pipeline(settings).find(niche=args.niche, replan=args.replan)
+            Pipeline(settings).find(niche=args.niche, replan=args.replan, revet=args.revet)
         elif args.command == "sync":
             Pipeline(settings).sync()
         elif args.command == "test":

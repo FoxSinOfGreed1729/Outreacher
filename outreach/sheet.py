@@ -10,6 +10,8 @@ Fact sheet   facts about the show the AI may use in answers (you edit)
 Candidates   the shortlist; tick Approve for people to contact (program writes,
              you tick)
 Activity     every reply received and what the AI did about it (program writes)
+All found    everyone the search found, including people below the score
+             cut-off or rejected, with their score and the reason (program writes)
 
 ``outreach init-sheet`` creates all tabs with starter content.
 """
@@ -30,6 +32,8 @@ CANDIDATE_HEADERS = [
     "LinkedIn draft",
 ]
 APPROVE_COL = CANDIDATE_HEADERS.index("Approve")
+ALL_FOUND_HEADERS = ["ID", "Niche", "Name", "Role", "Organisation", "Stage", "Fit score",
+                     "Why (vetter)", "Notes", "Found because", "Email", "LinkedIn", "Source pages"]
 ACTIVITY_HEADERS = ["When (UTC)", "Name", "Niche", "Reply type", "Confidence", "Summary",
                     "Action taken", "Alerted you"]
 
@@ -113,7 +117,8 @@ class Sheet:
         """Create a new spreadsheet with all tabs and starter content; return its ID."""
         body = {"properties": {"title": title},
                 "sheets": [{"properties": {"title": t}} for t in
-                           ["Briefs", "Templates", "Fact sheet", "Candidates", "Activity"]]}
+                           ["Briefs", "Templates", "Fact sheet", "Candidates", "Activity",
+                            "All found"]]}
         created = self.api.create(body=body).execute()
         self.sheet_id = created["spreadsheetId"]
         self._write("Briefs", [BRIEF_HEADERS] + STARTER_BRIEFS)
@@ -121,6 +126,7 @@ class Sheet:
         self._write("Fact sheet", [FACT_HEADERS] + STARTER_FACTS)
         self._write("Candidates", [CANDIDATE_HEADERS])
         self._write("Activity", [ACTIVITY_HEADERS])
+        self._write("All found", [ALL_FOUND_HEADERS])
         return self.sheet_id
 
     # --- reading your instructions ---------------------------------------
@@ -154,6 +160,12 @@ class Sheet:
         if rows:
             self._checkboxes("Candidates", APPROVE_COL, 1, len(rows) + 1)
 
+    def write_all_found(self, rows: list[list]) -> None:
+        """Replace the All found tab (created first if this Sheet is older and lacks it)."""
+        self._ensure_tab("All found")
+        self.api.values().clear(spreadsheetId=self.sheet_id, range="'All found'").execute()
+        self._write("'All found'", [ALL_FOUND_HEADERS] + rows)
+
     def write_activity(self, rows: list[list]) -> None:
         """Replace the Activity tab with the latest list of reply decisions."""
         self.api.values().clear(spreadsheetId=self.sheet_id, range="Activity").execute()
@@ -170,6 +182,14 @@ class Sheet:
         self.api.values().update(
             spreadsheetId=self.sheet_id, range=f"{tab}!A1",
             valueInputOption="USER_ENTERED", body={"values": rows}).execute()
+
+    def _ensure_tab(self, tab: str) -> None:
+        """Add a tab to the spreadsheet if it is not there yet."""
+        meta = self.api.get(spreadsheetId=self.sheet_id).execute()
+        if any(sh["properties"]["title"] == tab for sh in meta["sheets"]):
+            return
+        self.api.batchUpdate(spreadsheetId=self.sheet_id, body={
+            "requests": [{"addSheet": {"properties": {"title": tab}}}]}).execute()
 
     def _checkboxes(self, tab: str, col: int, start_row: int, end_row: int) -> None:
         """Turn a column of the given rows into tick boxes."""

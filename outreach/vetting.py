@@ -31,8 +31,9 @@ log = logging.getLogger(__name__)
 
 VETTER_SYSTEM = """You vet potential guests for an Indian podcast.
 You are given a person's name, what a search said about them, and the pages
-where they appeared. Open the most useful pages (you may follow links on
-them, such as an About or Contact page) and decide:
+where they appeared. Always open at least one of those pages with the
+web_fetch tool before you score, and more if the first does not settle it
+(you may follow links on them, such as an About or Contact page). Then decide:
 
 - Is this clearly one specific, real person? If pages could be about
   different people with the same name, say you are not confident.
@@ -113,6 +114,12 @@ def vet_person(db: Database, claude: Claude, person_id: int, max_pages: int) -> 
     rejected = (not v["confident_same_person"]) or v["disqualified"]
     note = v["disqualify_reason"] if v["disqualified"] else (
         "" if v["confident_same_person"] else "Identity unclear")
+    # Record whether the score rests on real pages or only on the search snippet.
+    fetch = claude.last_fetch
+    pages_note = f"Pages opened: {fetch['opened']}"
+    if fetch["failed"]:
+        pages_note += f", failed: {fetch['failed']} ({', '.join(sorted(set(fetch['errors'])))})"
+    note = f"{note}. {pages_note}" if note else pages_note
     db.update_person(
         person_id,
         stage="rejected" if rejected else "vetted",
@@ -125,6 +132,7 @@ def vet_person(db: Database, claude: Claude, person_id: int, max_pages: int) -> 
     )
     if v["email"] and v["email_source_url"]:
         _store_email(db, person_id, v["email"], v["email_source_url"])
+    log.info("    score %s, %s. %s", v["fit_score"], "rejected" if rejected else "kept", note)
 
 
 def find_contact(db: Database, gemini: Gemini, person_id: int) -> None:
