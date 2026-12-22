@@ -17,8 +17,9 @@ This version is built for the first pilot: 5 niches, 10 guests each, 50 emails i
 ## How it works
 
 ```
-Briefs (Sheet) -> Planner (Claude) -> Finder (Gemini + Google) -> Vetter (Claude reads pages)
-   -> Contact finder (Gemini + Google) -> Shortlist in the Sheet -> you tick Approve
+Briefs (Sheet) -> Planner (Claude) -> Finder (Gemini + Google)
+   -> Profile lookup (Gemini + Google) -> Vetter (Claude reads pages)
+   -> Shortlist in the Sheet -> you tick Approve
    -> Writer adds one personal line -> Sender (Gmail, 15/day, 20-40 min apart)
    -> Follow-ups on day 4 and day 9 -> Reply handler -> alerts to you
 ```
@@ -27,8 +28,8 @@ Briefs (Sheet) -> Planner (Claude) -> Finder (Gemini + Google) -> Vetter (Claude
 | --- | --- | --- |
 | Planner | Claude Haiku 5.5 | Turns each niche brief into a guest profile and 15 varied Google searches |
 | Finder | Gemini 3.5 Flash-Lite with Google Search | Runs the searches and lists named people, with the pages they appear on |
-| Vetter | Claude Haiku 5.5 with web fetch | Opens those pages, confirms who the person is, scores fit from 0 to 100, and keeps a source link for every fact |
-| Contact finder | Gemini with Google Search | Looks for a published email and a LinkedIn link |
+| Profile lookup | Gemini with Google Search | For everyone found, searches their name and company for the company website, their LinkedIn link (from search results only; LinkedIn is never opened), interviews and articles, and a published email |
+| Vetter | Claude Haiku 5.5 with web fetch | Opens the best of those pages and scores fit from 0 to 100 as if the information is accurate. Separately says how much it could confirm, and lists anything you should check. Only a clear mismatch with the brief, or a mixed-up identity, leads to a rejection. Past podcasts are shown as information, not required |
 | Email check | Plain code | Downloads the page and confirms the email is really written on it. Unconfirmed emails are never used |
 | Writer | Claude Haiku 5.5 | Writes a respectful greeting ("Dr. Sharma") and one sentence about something real the person did. Everything else is your template |
 | Sender | Gmail API | Sends one email at a time, 10 AM to 6 PM India time, at most 15 a day |
@@ -197,7 +198,9 @@ outreach find --all                 # or every niche in the Briefs tab (about 1 
 `outreach find` never sends email. It searches Google, vets each person by reading their public pages, and ends with a summary per niche.
 
 - **Candidates tab:** the shortlist, meaning people scoring at least `min_fit_score`.
-- **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, the vetter's reason, and how many pages it managed to open. Tick **Add to shortlist** to move anyone into Candidates. The AI's score is only advice.
+- **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, how well it was verified, the vetter's reason, what to check, their LinkedIn and website, and how many pages it managed to open. Tick **Add to shortlist** to move anyone into Candidates. The AI's score is only advice.
+
+The fit score and the verification are separate on purpose. A great founder with little online presence keeps a high score; the **Verified** column then says "Not confirmed" and **To check** lists what to look up (for example "Confirm she is still CEO", or "Check whether the product is original technology or a wrapper"). If our search found no LinkedIn, the LinkedIn cell says "Not found by search: please check". That is a gap in our search, not a mark against the person.
 
 To vet the same niche again after a change, add `--revet`. To also redo the searches, add `--replan`.
 
@@ -207,11 +210,13 @@ In the **Candidates** tab, each row has:
 
 | Column | What it's for |
 | --- | --- |
-| Background | Role, the vetter's reasoning, key facts and past appearances, to help you decide |
+| Fit score, Verified | How good a guest they'd be, and how much of that could be confirmed from pages the vetter opened |
+| Background | Role, the vetter's reasoning, key facts, media exposure, and who else at the company could speak if they can't |
+| To check | Things the vetter couldn't confirm, and sharp questions worth checking before you approve |
 | Approve | Tick to allow this person to be emailed. Leave it unticked to skip them |
 | Your reason (approve or not) | Optional note on why. It's saved so later versions can learn your taste |
 | Email preview | The exact email they'll get, subject line first. **Edit it here to change what is sent** |
-| Email, Evidence, LinkedIn | The confirmed address and sources. People without an email get a LinkedIn draft to send by hand |
+| Email, LinkedIn, Website, Evidence | The confirmed address, links and sources. People without an email get a LinkedIn draft to send by hand |
 
 Then run:
 

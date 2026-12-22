@@ -32,13 +32,14 @@ FACT_HEADERS = ["Field", "Value"]
 REASON_HEADER = "Your reason (approve or not)"
 PREVIEW_HEADER = "Email preview (edit to change what is sent)"
 CANDIDATE_HEADERS = [
-    "ID", "Niche", "Name", "Fit score", "Background", "Approve", REASON_HEADER, PREVIEW_HEADER,
-    "Email", "Email found on", "LinkedIn", "Evidence", "Appearances", "Stage", "LinkedIn draft",
+    "ID", "Niche", "Name", "Fit score", "Verified", "Background", "To check", "Approve",
+    REASON_HEADER, PREVIEW_HEADER, "Email", "Email found on", "LinkedIn", "Website", "Evidence",
+    "Media exposure", "Stage", "LinkedIn draft",
 ]
 APPROVE_COL = CANDIDATE_HEADERS.index("Approve")
 ALL_FOUND_HEADERS = ["ID", "Niche", "Name", "Role", "Organisation", "Stage", "Fit score",
-                     "Add to shortlist", "Why (vetter)", "Notes", "Found because", "Email",
-                     "LinkedIn", "Source pages"]
+                     "Add to shortlist", "Verified", "Why (vetter)", "To check", "Notes",
+                     "Found because", "Email", "LinkedIn", "Website", "Source pages"]
 SHORTLIST_COL = ALL_FOUND_HEADERS.index("Add to shortlist")
 ACTIVITY_HEADERS = ["When (UTC)", "Name", "Niche", "Reply type", "Confidence", "Summary",
                     "Action taken", "Alerted you"]
@@ -219,15 +220,20 @@ class Sheet:
             "requests": [{"addSheet": {"properties": {"title": tab}}}]}).execute()
 
     def _checkboxes(self, tab: str, col: int, start_row: int, end_row: int) -> None:
-        """Turn a column of the given rows into tick boxes."""
+        """
+        Turn a column of the given rows into tick boxes. Old tick boxes elsewhere
+        on the tab are removed first, so a column layout change in a newer
+        version of the program leaves no stray boxes behind.
+        """
         meta = self.api.get(spreadsheetId=self.sheet_id).execute()
         tab_id = next(s["properties"]["sheetId"] for s in meta["sheets"]
                       if s["properties"]["title"] == tab)
+        clear = {"setDataValidation": {"range": {"sheetId": tab_id, "startRowIndex": 1}}}
         rule = {"setDataValidation": {
             "range": {"sheetId": tab_id, "startRowIndex": start_row, "endRowIndex": end_row,
                       "startColumnIndex": col, "endColumnIndex": col + 1},
             "rule": {"condition": {"type": "BOOLEAN"}, "showCustomUi": True}}}
-        self.api.batchUpdate(spreadsheetId=self.sheet_id, body={"requests": [rule]}).execute()
+        self.api.batchUpdate(spreadsheetId=self.sheet_id, body={"requests": [clear, rule]}).execute()
 
 
 def _as_dicts(rows: list[list[str]]) -> list[dict]:

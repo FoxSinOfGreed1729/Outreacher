@@ -23,7 +23,7 @@ from .replies import ReplyHandler
 from .sheet import Sheet
 from .sync import (pull_approvals, pull_reviews, push_activity, push_all_found,
                    push_candidates, shortlist)
-from .vetting import find_contact, vet_person
+from .vetting import find_contact, look_up_profile, vet_person
 
 log = logging.getLogger(__name__)
 
@@ -98,18 +98,19 @@ class Pipeline:
                 self.db.execute("UPDATE people SET stage = 'found' WHERE campaign_id = ? "
                                 "AND stage IN ('vetted', 'rejected', 'shortlisted')", (cid,))
             todo = self.db.people("campaign_id = ? AND stage = 'found'", (cid,))
+            # Look everyone up first (website, LinkedIn link, interviews), so the
+            # vetter has real pages to read. Each person is looked up once.
+            for i, p in enumerate(todo, 1):
+                flag = f"profile_looked_up:{p['id']}"
+                if self.db.get_kv(flag):
+                    continue
+                log.info("Looking up %d/%d: %s", i, len(todo), p["name"])
+                look_up_profile(self.db, self.gemini, p["id"])
+                self.db.set_kv(flag, "1")
+                self.db.set_kv(f"contact_searched:{p['id']}", "1")  # the lookup covers contact details
             for i, p in enumerate(todo, 1):
                 log.info("Vetting %d/%d: %s", i, len(todo), p["name"])
                 vet_person(self.db, self.claude, p["id"], self.s.max_pages_per_person)
-
-            # Look for contact details only for people good enough to shortlist.
-            need_contact = self.db.people(
-                "campaign_id = ? AND stage = 'vetted' AND fit_score >= ? AND email_verified = 0",
-                (cid, self.s.min_fit_score))
-            for p in need_contact:
-                log.info("Looking for contact details: %s", p["name"])
-                find_contact(self.db, self.gemini, p["id"])
-                self.db.set_kv(f"contact_searched:{p['id']}", "1")
 
         shortlist(self.db, self.s)
         self.sync()
@@ -128,7 +129,7 @@ class Pipeline:
             below = self.db.one("SELECT COUNT(*) AS n FROM people WHERE campaign_id = ? AND stage = 'vetted' "
                                 "AND fit_score < ?", (camp["id"], self.s.min_fit_score))["n"]
             log.info("Summary for %s: %d found, %d shortlisted, %d below the cut-off of %d, "
-                     "%d rejected (identity unclear or excluded).", name, total,
+                     "%d rejected (a different person, or excluded by the brief).", name, total,
                      counts.get("shortlisted", 0), below, self.s.min_fit_score, counts.get("rejected", 0))
         log.info("Shortlist is in the Candidates tab; everyone found, with scores and reasons, "
                  "is in the All found tab. No emails were sent.")

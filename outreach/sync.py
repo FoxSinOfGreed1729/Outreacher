@@ -101,11 +101,30 @@ def background(p) -> str:
     shows = [a["title"] for a in loads(p["appearances_json"])[:3]]
     if shows:
         parts.append("Appearances: " + "; ".join(shows))
+    if p["media_exposure"]:
+        parts.append(f"Media: {p['media_exposure']}")
+    if p["alternative_speaker"]:
+        parts.append(f"Could also send: {p['alternative_speaker']}")
     if p["referred_by"]:
         parts.append(p["found_reason"] or "Referred by a contact")
     if p["notes"]:
         parts.append(f"Notes: {p['notes']}")
     return "\n".join(x for x in parts if x)
+
+
+NO_LINKEDIN = "Not found by search: please check"
+VERIFIED_LABELS = {"confirmed": "Confirmed", "partly": "Partly",
+                   "unconfirmed": "Not confirmed: see To check"}
+
+
+def verified_label(p) -> str:
+    """How much of the vetting rests on pages that were actually read."""
+    return VERIFIED_LABELS.get(p["verification"] or "", "")
+
+
+def to_check(p) -> str:
+    """The items you may want to confirm yourself, one per line."""
+    return "\n".join(f"- {x}" for x in loads(p["to_check_json"]))
 
 
 def shortlist(db: Database, settings: Settings) -> None:
@@ -135,14 +154,15 @@ def push_candidates(db: Database, sheet: Sheet, facts: dict, templates: dict) ->
         evidence = loads(p["evidence_json"])
         referrer = db.person(p["referred_by"])["name"] if p["referred_by"] else ""
         rows.append([
-            p["id"], p["niche"], p["name"], p["fit_score"] or "", background(p),
+            p["id"], p["niche"], p["name"], p["fit_score"] or "", verified_label(p),
+            background(p), to_check(p),
             p["stage"] != "shortlisted",  # Approve tick
             p["decision_reason"] or "",
             preview(p, facts, templates, referrer) if templates else "",
             p["email"] if p["email_verified"] else (f"(unconfirmed) {p['email']}" if p["email"] else ""),
-            p["email_source_url"] or "", p["linkedin_url"] or "",
+            p["email_source_url"] or "", p["linkedin_url"] or NO_LINKEDIN, p["website_url"] or "",
             "\n".join(e["source_url"] for e in evidence[:4]),
-            p["appearance_count"] or 0, p["stage"],
+            p["media_exposure"] or "", p["stage"],
             "" if p["email_verified"] else (p["linkedin_draft"] or ""),
         ])
     sheet.write_candidates(rows)
@@ -165,7 +185,8 @@ def push_all_found(db: Database, sheet: Sheet) -> None:
         p["id"], p["niche"], p["name"], p["role"] or "", p["organisation"] or "", p["stage"],
         "" if p["fit_score"] is None else p["fit_score"],
         p["stage"] not in ("found", "vetted", "rejected"),  # "Add to shortlist" tick
-        p["reason"] or "", p["notes"] or "",
-        p["found_reason"] or "", p["email"] or "", p["linkedin_url"] or "",
-        "\n".join(loads(p["source_urls_json"])[:4]),
+        verified_label(p), p["reason"] or "", to_check(p), p["notes"] or "",
+        p["found_reason"] or "", p["email"] or "",
+        p["linkedin_url"] or (NO_LINKEDIN if p["stage"] != "found" else ""), p["website_url"] or "",
+        "\n".join(loads(p["source_urls_json"])[:6]),
     ] for p in people])

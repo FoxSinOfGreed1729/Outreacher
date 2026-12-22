@@ -32,7 +32,13 @@ pages, speaker lists, author pages, news articles and interview listings.
 Keep each query short and natural (about 4 to 8 words), like something a
 person would type. Do not use site:, OR, or quoted phrases, which make
 Google return too few results. Do not target LinkedIn login pages or
-paywalled sources."""
+paywalled sources.
+
+Cover the full breadth of the brief. Spread the queries across different
+sectors, company sizes and stages (young startups, fast-growing companies,
+established firms), and cities, instead of concentrating on one sub-theme.
+For example, a brief about Indian companies should not turn into only deep
+tech or only AI."""
 
 PLANNER_SCHEMA = {
     "type": "object",

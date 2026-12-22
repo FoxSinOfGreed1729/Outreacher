@@ -388,34 +388,127 @@ def test_fetch_counting():
     assert c.last_fetch == {"opened": 1, "failed": 1, "errors": ["url_not_accessible"]}
 
 
+def _verdict(**over):
+    """A vetter answer in the current format, with sensible defaults."""
+    v = dict(identity="likely", disqualified=False, disqualify_reason="", fit_score=45,
+             reason="Relevant but little public speaking.", to_check=[], media_exposure="None found",
+             alternative_speaker="", role="CEO", organisation="Skyroot", evidence=[], appearances=[],
+             email="", email_source_url="", linkedin_url="", website_url="")
+    v.update(over)
+    return v
+
+
+class _AllFoundSheet:
+    rows = None
+
+    def write_all_found(self, rows):
+        _AllFoundSheet.rows = rows
+
+
+def _one_person(db, name="Pawan Kumar"):
+    cid = db.upsert_campaign("Corporate", {"Niche": "Corporate"})
+    _save_found(db, cid, {"name": name, "role": "CEO", "organisation": "Skyroot"},
+                ["https://skyroot.in/about"])
+    return db.one("SELECT id FROM people WHERE name = ?", (name,))["id"]
+
+
 def test_vetter_records_pages_and_low_scores_stay_visible(settings, db):
+    from outreach.sheet import ALL_FOUND_HEADERS
     from outreach.sync import push_all_found
     from outreach.vetting import vet_person
 
-    cid = db.upsert_campaign("Corporate", {"Niche": "Corporate"})
-    _save_found(db, cid, {"name": "Pawan Kumar", "role": "CEO", "organisation": "Skyroot"},
-                ["https://skyroot.in/about"])
-    pid = db.one("SELECT id FROM people")["id"]
-    verdict = dict(confident_same_person=True, disqualified=False, disqualify_reason="", fit_score=45,
-                   reason="Relevant but little public speaking.", role="CEO", organisation="Skyroot",
-                   evidence=[], appearances=[], email="", email_source_url="", linkedin_url="")
-    claude = FakeClaude({"vetter": [verdict]})
+    pid = _one_person(db)
+    claude = FakeClaude({"vetter": [_verdict(to_check=["Confirm he is still CEO"])]})
     claude.last_fetch = {"opened": 0, "failed": 2, "errors": ["url_not_accessible", "url_not_accessible"]}
     vet_person(db, claude, pid, 3)
 
     p = db.person(pid)
     assert p["stage"] == "vetted" and p["fit_score"] == 45
+    assert p["verification"] == "unconfirmed"  # nothing could be opened
     assert "Pages opened: 0, failed: 2 (url_not_accessible)" in p["notes"]
+    checks = json.loads(p["to_check_json"])
+    assert checks[0] == "Confirm he is still CEO" and "LinkedIn not found" in checks[1]
 
-    class FakeSheet:
-        rows = None
+    push_all_found(db, _AllFoundSheet())
+    row = dict(zip(ALL_FOUND_HEADERS, _AllFoundSheet.rows[0]))
+    assert row["Name"] == "Pawan Kumar" and row["Fit score"] == 45 and row["Add to shortlist"] is False
+    assert "Pages opened: 0" in row["Notes"] and "Confirm he is still CEO" in row["To check"]
+    assert row["Verified"].startswith("Not confirmed") and row["LinkedIn"].startswith("Not found")
 
-        def write_all_found(self, rows):
-            FakeSheet.rows = rows
 
-    push_all_found(db, FakeSheet())
-    row = FakeSheet.rows[0]
-    assert row[2] == "Pawan Kumar" and row[6] == 45 and row[7] is False and "Pages opened: 0" in row[9]
+def test_unconfirmed_details_never_reject_only_a_different_person_does(settings, db):
+    from outreach.vetting import vet_person
+
+    keep = _one_person(db, "Awais Ahmed")
+    drop = _one_person(db, "Uttaran Nayak")
+    claude = FakeClaude({"vetter": [_verdict(identity="ambiguous", fit_score=85),
+                                    _verdict(identity="different_person", fit_score=70)]})
+    claude.last_fetch = {"opened": 0, "failed": 0, "errors": []}
+    vet_person(db, claude, keep, 3)
+    vet_person(db, claude, drop, 3)
+    assert db.person(keep)["stage"] == "vetted" and db.person(keep)["fit_score"] == 85
+    assert db.person(drop)["stage"] == "rejected"
+
+
+def test_confirmed_needs_an_opened_page_and_evidence(settings, db):
+    from outreach.vetting import verification_level, vet_person
+
+    assert verification_level("confirmed", 2, 3) == "confirmed"
+    assert verification_level("confirmed", 0, 0) == "unconfirmed"
+    assert verification_level("likely", 1, 1) == "partly"
+
+    pid = _one_person(db)
+    db.update_person(pid, linkedin_url="https://www.linkedin.com/in/pawan")
+    claude = FakeClaude({"vetter": [_verdict(identity="confirmed", fit_score=80, linkedin_url="",
+                                             media_exposure="Two podcasts",
+                                             alternative_speaker="Co-founder and CTO",
+                                             evidence=[{"claim": "CEO", "source_url": "https://skyroot.in/about"}])]})
+    claude.last_fetch = {"opened": 1, "failed": 0, "errors": []}
+    vet_person(db, claude, pid, 3)
+    p = db.person(pid)
+    assert p["verification"] == "confirmed"
+    assert p["linkedin_url"] == "https://www.linkedin.com/in/pawan"  # not wiped by an empty answer
+    assert not any("LinkedIn" in x for x in json.loads(p["to_check_json"]))
+    from outreach.sync import background
+    assert "Could also send: Co-founder and CTO" in background(p) and "Media: Two podcasts" in background(p)
+
+
+class _FakeGemini:
+    def __init__(self, text, sources):
+        self.result = SearchResult(text=text, sources=sources, supports=[])
+
+    def search(self, *, purpose, prompt):
+        return self.result
+
+
+def test_profile_lookup_adds_pages_linkedin_and_website(db):
+    from outreach.vetting import look_up_profile
+
+    pid = _one_person(db, "Awais Ahmed")
+    answer = json.dumps({
+        "company_website": "https://www.pixxel.space", "personal_website": "",
+        "linkedin_url": "https://in.linkedin.com/in/awais-ahmed", "email": "", "email_page": "",
+        "pages": [{"title": "Interview", "url": "https://example.com/interview"},
+                  {"title": "bad", "url": "not a url"}]})
+    gemini = _FakeGemini(answer, [SearchSource("https://news.example/pixxel"),
+                                  SearchSource("https://in.linkedin.com/in/awais-ahmed")])
+    look_up_profile(db, gemini, pid)
+    p = db.person(pid)
+    urls = json.loads(p["source_urls_json"])
+    assert urls[0] == "https://skyroot.in/about"  # pages already known stay first
+    assert "https://news.example/pixxel" in urls and "https://www.pixxel.space" in urls
+    assert "https://example.com/interview" in urls and "not a url" not in urls
+    assert not any("linkedin.com" in u for u in urls)  # LinkedIn is linked, never opened
+    assert p["linkedin_url"] == "https://in.linkedin.com/in/awais-ahmed"
+    assert p["website_url"] == "https://www.pixxel.space"
+
+
+def test_profile_lookup_survives_a_bad_answer(db):
+    from outreach.vetting import look_up_profile
+
+    pid = _one_person(db)
+    look_up_profile(db, _FakeGemini("no json here", []), pid)
+    assert db.person(pid)["stage"] == "found"
 
 
 class _TickSheet:
@@ -504,4 +597,5 @@ def test_old_database_is_upgraded(tmp_path):
     conn.close()
     db = Database(path)
     cols = {r["name"] for r in db.all("PRAGMA table_info(people)")}
-    assert {"decision_reason", "custom_subject", "custom_body"} <= cols
+    assert {"decision_reason", "custom_subject", "custom_body", "verification", "to_check_json",
+            "media_exposure", "alternative_speaker", "website_url"} <= cols
