@@ -7,14 +7,15 @@ Tabs
 Briefs       one row per niche: who you want and who to exclude (you edit)
 Templates    the emails, with {placeholders} (you edit)
 Fact sheet   facts about the show the AI may use in answers (you edit)
-Candidates   the shortlist, with a short background on each person. You tick
-             Approve, can note your reason (kept for improving the AI later),
-             and can edit the email preview: your edited text is what is sent.
+Taste        what the host looks for in a guest, in plain sentences (you edit)
+All found    everyone the search found, for the host to choose from. They set
+             "His pick" to Yes or No and can say why in the next column. Those
+             two columns are theirs; the program writes the rest. An empty pick
+             means "not decided yet". The score is only a guide.
+Candidates   the people the host picked, with a short background on each. You
+             tick Approve, can note your reason, and can edit the email
+             preview: your edited text is what is sent.
 Activity     every reply received and what the AI did about it (program writes)
-All found    everyone the search found, including people below the score
-             cut-off or rejected, with their score and the reason (program
-             writes). Tick "Add to shortlist" to move someone the AI scored low
-             into Candidates, where you can then approve them like anyone else.
 
 ``outreach init-sheet`` creates all tabs with starter content.
 """
@@ -38,12 +39,28 @@ CANDIDATE_HEADERS = [
     "Media exposure", "Stage", "LinkedIn draft",
 ]
 APPROVE_COL = CANDIDATE_HEADERS.index("Approve")
-ALL_FOUND_HEADERS = ["ID", "Niche", "Name", "Role", "Organisation", "Stage", "Fit score",
-                     "Add to shortlist", "Verified", "Why (vetter)", "To check", "Notes",
-                     "Found because", "Email", "LinkedIn", "Website", "Source pages"]
-SHORTLIST_COL = ALL_FOUND_HEADERS.index("Add to shortlist")
+PICK_HEADER = "His pick"
+PICK_REASON_HEADER = "Why (his words)"
+SCORE_HEADER = "Score (guide only)"
+ALL_FOUND_HEADERS = ["ID", "Niche", "Name", PICK_HEADER, PICK_REASON_HEADER, "Role", "Organisation",
+                     "City", "Episode idea", "About them", "Verified", "To check", "LinkedIn",
+                     "Website", "Source pages", "Email", "Found because", "Notes", "Stage",
+                     SCORE_HEADER]
+PICK_COL = ALL_FOUND_HEADERS.index(PICK_HEADER)
+TASTE_HEADERS = ["Niche code (empty = all)", "What he looks for"]
 ACTIVITY_HEADERS = ["When (UTC)", "Name", "Niche", "Reply type", "Confidence", "Summary",
                     "Action taken", "Alerted you"]
+
+# What the host looks for, drafted from the first Corporate picks and the reasons
+# given for them. Edit it in the Taste tab, not here.
+STARTER_TASTE = [
+    ["CORP", "Private space and defence companies, and how they complement ISRO and the armed forces"],
+    ["CORP", "Deep tech and future-big fields, such as biotech, robotics and new materials"],
+    ["CORP", "Sustainability and waste-to-wealth businesses"],
+    ["CORP", "A very innovative idea, such as a helicopter taxi, even from a small company"],
+    ["", "Someone with an interesting story to tell, in any sector"],
+    ["", "Based in Bengaluru is a plus, but strong guests from elsewhere in India are welcome"],
+]
 
 # --- Starter content written by `outreach init-sheet` -----------------------
 STARTER_BRIEFS = [
@@ -146,11 +163,12 @@ class Sheet:
         """Create a new spreadsheet with all tabs and starter content; return its ID."""
         body = {"properties": {"title": title},
                 "sheets": [{"properties": {"title": t}} for t in
-                           ["Briefs", "Templates", "Fact sheet", "Candidates", "Activity",
+                           ["Briefs", "Taste", "Templates", "Fact sheet", "Candidates", "Activity",
                             "All found"]]}
         created = self.api.create(body=body).execute()
         self.sheet_id = created["spreadsheetId"]
         self._write("Briefs", [BRIEF_HEADERS] + STARTER_BRIEFS)
+        self._write("Taste", [TASTE_HEADERS] + STARTER_TASTE)
         self._write("Templates", [TEMPLATE_HEADERS] + STARTER_TEMPLATES)
         self._write("Fact sheet", [FACT_HEADERS] + STARTER_FACTS)
         self._write("Candidates", [CANDIDATE_HEADERS])
@@ -192,16 +210,33 @@ class Sheet:
         except Exception:
             return []
 
+    def taste(self) -> list[dict]:
+        """The Taste tab, one dict per row. Older Sheets get the tab, with a first draft."""
+        if self._ensure_tab("Taste"):
+            self._write("Taste", [TASTE_HEADERS] + STARTER_TASTE)
+        return _as_dicts(self._read("Taste"))
+
+    def picks(self) -> dict[int, tuple[str, str]]:
+        """
+        Map person ID -> (pick, reason) from the All found tab, where pick is
+        "yes", "no" or "" for undecided. Empty if the tab has no pick column yet.
+        """
+        return read_picks(self._read_or_empty("'All found'"))
+
     def shortlist_ticks(self) -> dict[int, bool]:
-        """Map person ID -> whether you ticked "Add to shortlist" in the All found tab."""
+        """The "Add to shortlist" ticks of older Sheets, read once when upgrading."""
         return self._ticks("All found", "Add to shortlist")
+
+    def _read_or_empty(self, tab: str) -> list[list[str]]:
+        """Read a tab, or nothing if an older Sheet does not have it."""
+        meta = self.api.get(spreadsheetId=self.sheet_id).execute()
+        if not any(s["properties"]["title"] == tab.strip("'") for s in meta["sheets"]):
+            return []
+        return self._read(tab)
 
     def _ticks(self, tab: str, column: str) -> dict[int, bool]:
         """Read a tick-box column, keyed by the ID column. A missing tab reads as no ticks."""
-        try:
-            rows = self._read(f"'{tab}'")
-        except Exception:
-            return {}
+        rows = self._read_or_empty(f"'{tab}'")
         result = {}
         for r in _as_dicts(rows):
             if str(r.get("ID", "")).isdigit():
@@ -222,7 +257,7 @@ class Sheet:
         self.api.values().clear(spreadsheetId=self.sheet_id, range="'All found'").execute()
         self._write("'All found'", [ALL_FOUND_HEADERS] + rows)
         if rows:
-            self._checkboxes("All found", SHORTLIST_COL, 1, len(rows) + 1)
+            self._dropdown("All found", PICK_COL, ["Yes", "No"], len(rows) + 1)
 
     def write_activity(self, rows: list[list]) -> None:
         """Replace the Activity tab with the latest list of reply decisions."""
@@ -241,13 +276,14 @@ class Sheet:
             spreadsheetId=self.sheet_id, range=f"{tab}!A1",
             valueInputOption="USER_ENTERED", body={"values": rows}).execute()
 
-    def _ensure_tab(self, tab: str) -> None:
-        """Add a tab to the spreadsheet if it is not there yet."""
+    def _ensure_tab(self, tab: str) -> bool:
+        """Add a tab to the spreadsheet if it is not there yet. True if it was added."""
         meta = self.api.get(spreadsheetId=self.sheet_id).execute()
         if any(sh["properties"]["title"] == tab for sh in meta["sheets"]):
-            return
+            return False
         self.api.batchUpdate(spreadsheetId=self.sheet_id, body={
             "requests": [{"addSheet": {"properties": {"title": tab}}}]}).execute()
+        return True
 
     def _checkboxes(self, tab: str, col: int, start_row: int, end_row: int) -> None:
         """
@@ -255,6 +291,15 @@ class Sheet:
         on the tab are removed first, so a column layout change in a newer
         version of the program leaves no stray boxes behind.
         """
+        self._validate(tab, col, start_row, end_row, {"type": "BOOLEAN"})
+
+    def _dropdown(self, tab: str, col: int, choices: list[str], end_row: int) -> None:
+        """Give a column a dropdown with the given choices; empty stays allowed."""
+        self._validate(tab, col, 1, end_row, {
+            "type": "ONE_OF_LIST", "values": [{"userEnteredValue": c} for c in choices]})
+
+    def _validate(self, tab: str, col: int, start_row: int, end_row: int, condition: dict) -> None:
+        """Clear the tab's old tick boxes and dropdowns, then set one on the given column."""
         meta = self.api.get(spreadsheetId=self.sheet_id).execute()
         tab_id = next(s["properties"]["sheetId"] for s in meta["sheets"]
                       if s["properties"]["title"] == tab)
@@ -262,8 +307,21 @@ class Sheet:
         rule = {"setDataValidation": {
             "range": {"sheetId": tab_id, "startRowIndex": start_row, "endRowIndex": end_row,
                       "startColumnIndex": col, "endColumnIndex": col + 1},
-            "rule": {"condition": {"type": "BOOLEAN"}, "showCustomUi": True}}}
+            "rule": {"condition": condition, "showCustomUi": True}}}
         self.api.batchUpdate(spreadsheetId=self.sheet_id, body={"requests": [clear, rule]}).execute()
+
+
+def read_picks(rows: list[list[str]]) -> dict[int, tuple[str, str]]:
+    """Read the pick and reason columns from All found rows. Anything but yes or no is undecided."""
+    if not rows or PICK_HEADER not in rows[0]:
+        return {}
+    result = {}
+    for r in _as_dicts(rows):
+        if str(r.get("ID", "")).isdigit():
+            word = str(r[PICK_HEADER]).strip().lower()
+            pick = "yes" if word in ("yes", "y", "true") else "no" if word in ("no", "n", "false") else ""
+            result[int(r["ID"])] = (pick, str(r.get(PICK_REASON_HEADER, "")).strip())
+    return result
 
 
 def pick_briefs(briefs: list[dict], keys: str) -> list[dict]:

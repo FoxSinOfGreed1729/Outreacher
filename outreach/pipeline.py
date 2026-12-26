@@ -22,7 +22,8 @@ from .llm import Claude, Gemini
 from .replies import ReplyHandler
 from .sheet import Sheet
 from .sync import (pull_approvals, pull_reviews, push_activity, push_all_found,
-                   push_candidates, shortlist)
+                   push_candidates)
+from .taste import rescore, taste_text
 from .confirming import confirm_on_company_site
 from .vetting import find_contact, look_up_profile, vet_person
 
@@ -70,30 +71,34 @@ class Pipeline:
     # --- step 1: finding and vetting --------------------------------------
     def find(self, niche: str | None = None, replan: bool = False, revet: bool = False) -> None:
         """
-        Plan, search, vet and shortlist one niche (or all niches in the Briefs tab).
+        Plan, search and vet one niche (or all niches in the Briefs tab), then list
+        everyone in All found for the host to choose from. Nobody is shortlisted here.
         Never sends email. ``replan`` redoes the searches; ``revet`` vets again
-        everyone already vetted in the niche (for example after a fix).
+        everyone already vetted in the niche, except people the host picked.
         """
         briefs = self.sheet.niche_briefs(niche) if niche else self.sheet.briefs()
+        pull_approvals(self.db, self.sheet)  # so the newest picks guide this search
+        taste_rows = self.sheet.taste()
 
         for brief in briefs:
             name = brief["Niche"].strip()
             log.info("=== %s ===", name)
             cid = self.db.upsert_campaign(name, brief)
             camp = self.db.campaign(cid)
+            taste = taste_text(self.db, taste_rows, brief, cid)
 
             if replan or not camp["queries_json"]:
-                queries = plan_niche(self.db, self.claude, cid, self.s.queries_per_niche)
+                queries = plan_niche(self.db, self.claude, cid, self.s.searches_per_niche, taste)
                 log.info("Planner wrote %d searches", len(queries))
-                new = find_people(self.db, self.gemini, cid)
+                new = find_people(self.db, self.gemini, cid, self.s.company_lookups)
                 log.info("Finder found %d new people", new)
             else:
                 log.info("Searches already done for this niche (use --replan to redo)")
 
             if revet:
-                # Send already-vetted (but not yet approved or contacted) people back to vetting.
+                # Send already-vetted (but not picked) people back to vetting.
                 self.db.execute("UPDATE people SET stage = 'found' WHERE campaign_id = ? "
-                                "AND stage IN ('vetted', 'rejected', 'shortlisted')", (cid,))
+                                "AND stage IN ('vetted', 'rejected')", (cid,))
             todo = self.db.people("campaign_id = ? AND stage = 'found'", (cid,))
             # Look everyone up first (website, LinkedIn link, interviews), so the
             # vetter has real pages to read. Each person is looked up once.
@@ -107,24 +112,23 @@ class Pipeline:
                 self.db.set_kv(f"contact_searched:{p['id']}", "1")  # the lookup covers contact details
             for i, p in enumerate(todo, 1):
                 log.info("Vetting %d/%d: %s", i, len(todo), p["name"])
-                vet_person(self.db, self.claude, p["id"], self.s.max_pages_per_person)
+                vet_person(self.db, self.claude, p["id"], self.s.max_pages_per_person, taste)
                 self.db.execute("DELETE FROM kv WHERE key = ?", (f"site_checked:{p['id']}",))
             self._confirm_niche(cid)
 
-        shortlist(self.db, self.s)
         self.sync()
         self._log_find_summary([b["Niche"].strip() for b in briefs])
 
     def _confirm_niche(self, cid: int) -> int:
         """
-        For good fits not yet confirmed, read their company's own About, Team
+        For everyone not yet confirmed, read their company's own About, Team
         and News pages to confirm them (plain download; a small AI call only
         when their name is found). Each person is checked once per vetting.
         """
         people = self.db.people(
-            "campaign_id = ? AND stage IN ('vetted', 'shortlisted', 'approved') AND fit_score >= ? "
+            "campaign_id = ? AND stage IN ('vetted', 'shortlisted', 'approved') "
             "AND COALESCE(verification, '') != 'confirmed' AND gmail_thread_id IS NULL",
-            (cid, self.s.min_fit_score))
+            (cid,))
         confirmed = 0
         for i, p in enumerate(people, 1):
             flag = f"site_checked:{p['id']}"
@@ -140,7 +144,7 @@ class Pipeline:
     def confirm(self, niche: str | None = None) -> None:
         """
         `outreach confirm`: run the company-site check on people already vetted,
-        without vetting them again, then refresh the shortlist and the Sheet.
+        without vetting them again, then refresh the Sheet.
         """
         briefs = self.sheet.niche_briefs(niche) if niche else self.sheet.briefs()
         for brief in briefs:
@@ -150,7 +154,22 @@ class Pipeline:
                 continue
             log.info("=== %s ===", brief["Niche"].strip())
             self._confirm_niche(camp["id"])
-        shortlist(self.db, self.s)
+        self.sync()
+
+    def rescore(self, niche: str | None = None) -> None:
+        """
+        `outreach rescore`: after the host has made picks, update the scores of
+        everyone still undecided. No searches and no page reading.
+        """
+        briefs = self.sheet.niche_briefs(niche) if niche else self.sheet.briefs()
+        pull_approvals(self.db, self.sheet)
+        rows = self.sheet.taste()
+        for brief in briefs:
+            camp = self.db.one("SELECT id FROM campaigns WHERE niche = ?", (brief["Niche"].strip(),))
+            if not camp:
+                continue
+            n = rescore(self.db, self.claude, camp["id"], taste_text(self.db, rows, brief, camp["id"]))
+            log.info("%s: %d undecided people scored again", brief["Niche"].strip(), n)
         self.sync()
 
     def _log_find_summary(self, niches: list[str]) -> None:
@@ -162,14 +181,13 @@ class Pipeline:
             counts = {r["stage"]: r["n"] for r in self.db.all(
                 "SELECT stage, COUNT(*) AS n FROM people WHERE campaign_id = ? GROUP BY stage",
                 (camp["id"],))}
-            total = sum(counts.values())
-            below = self.db.one("SELECT COUNT(*) AS n FROM people WHERE campaign_id = ? AND stage = 'vetted' "
-                                "AND fit_score < ?", (camp["id"], self.s.min_fit_score))["n"]
-            log.info("Summary for %s: %d found, %d shortlisted, %d below the cut-off of %d, "
-                     "%d rejected (a different person, or excluded by the brief).", name, total,
-                     counts.get("shortlisted", 0), below, self.s.min_fit_score, counts.get("rejected", 0))
-        log.info("Shortlist is in the Candidates tab; everyone found, with scores and reasons, "
-                 "is in the All found tab. No emails were sent.")
+            picked = self.db.one("SELECT COUNT(*) AS n FROM people WHERE campaign_id = ? AND pick = 'yes'",
+                                 (camp["id"],))["n"]
+            log.info("Summary for %s: %d found, %d picked by the host so far, %d set aside "
+                     "(a different person, or excluded by the brief).", name, sum(counts.values()),
+                     picked, counts.get("rejected", 0))
+        log.info("Everyone is in the All found tab. Mark Yes or No under His pick, then run "
+                 "`outreach sync` to move the Yes people to Candidates. No emails were sent.")
 
     def niches(self) -> str:
         """List the niches in the Briefs tab with their codes."""
@@ -187,7 +205,7 @@ class Pipeline:
         """
         changed = pull_approvals(self.db, self.sheet)
         if changed:
-            log.info("%d approval change(s) read from the Sheet", changed)
+            log.info("%d pick or approval change(s) read from the Sheet", changed)
         if not use_ai:
             facts = self.sheet.facts()
             templates = self.sheet.templates()

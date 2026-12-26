@@ -4,7 +4,7 @@ Outreacher finds podcast guests and invites them by email. You describe the kind
 
 1. It finds candidates through Google.
 2. It vets each one using their public pages.
-3. It shows you a shortlist in a Google Sheet.
+3. It lists everyone it found in a Google Sheet, and the host picks who they like.
 4. It emails the people you approve, from your own Gmail, and sends polite follow-ups.
 5. It reads every reply and answers the routine ones itself.
 
@@ -19,18 +19,18 @@ This version is built for the first pilot: 5 niches, 10 guests each, 50 emails i
 ```
 Briefs (Sheet) -> Planner (Claude) -> Finder (Gemini + Google)
    -> Profile lookup (Gemini + Google) -> Vetter (Claude reads pages)
-   -> Shortlist in the Sheet -> you tick Approve
+   -> All found tab -> the host picks -> Candidates tab -> you tick Approve
    -> Writer adds one personal line -> Sender (Gmail, 15/day, 20-40 min apart)
    -> Follow-ups on day 4 and day 9 -> Reply handler -> alerts to you
 ```
 
 | Part | Tool | What it does |
 | --- | --- | --- |
-| Planner | Claude Haiku 5.5 | Turns each niche brief into a guest profile and 15 varied Google searches |
-| Finder | Gemini 3.5 Flash-Lite with Google Search | Runs the searches and lists named people, with the pages they appear on |
+| Planner | Claude Haiku 5.5 | Turns each niche brief and the Taste tab into a guest profile and 30 varied Google searches |
+| Finder | Gemini 3.5 Flash-Lite with Google Search | Runs the searches and lists named people, with the pages they appear on. If a company turns up without a name, it searches for who founded or leads it (up to 20 companies) |
 | Profile lookup | Gemini with Google Search | For everyone found, searches their name and company for the company website, their LinkedIn link (from search results only; LinkedIn is never opened), interviews and articles, and a published email |
-| Company-site check | Plain code, plus a small Claude call only when the name is found | For good fits not yet confirmed, downloads the company's homepage and its About, Team, Leadership and News pages, and looks for the person's name. If the page shows their role, they become Confirmed, with the page as evidence. An email written there is kept if it's clearly theirs |
-| Vetter | Claude Haiku 5.5 with web fetch | Opens the best of those pages and scores fit from 0 to 100 as if the information is accurate. Separately says how much it could confirm, and lists anything you should check. Only a clear mismatch with the brief, or a mixed-up identity, leads to a rejection. Past podcasts are shown as information, not required |
+| Company-site check | Plain code, plus a small Claude call only when the name is found | For everyone not yet confirmed, downloads the company's homepage and its About, Team, Leadership and News pages, and looks for the person's name. If the page shows their role, they become Confirmed, with the page as evidence. An email written there is kept if it's clearly theirs |
+| Vetter | Claude Haiku 5.5 with web fetch | Opens the best of those pages, writes a short description and an episode idea, and gives a score from 0 to 100 for how well they match the host's taste. The score is only a guide. Separately says how much it could confirm, and lists anything you should check. Only a clear mismatch with the brief, or a mixed-up identity, leads to a rejection. Past podcasts are shown as information, not required |
 | Email check | Plain code | Downloads the page and confirms the email is really written on it. Unconfirmed emails are never used |
 | Writer | Claude Haiku 5.5 | Writes a respectful greeting ("Dr. Sharma") and one sentence about something real the person did. Everything else is your template |
 | Sender | Gmail API | Sends one email at a time, 10 AM to 6 PM India time, at most 15 a day |
@@ -64,7 +64,7 @@ There are a few more safety rules:
 
 | Item | Cost |
 | --- | --- |
-| Claude API (planning, vetting, writing, replies) | About $2 to $4 for the whole pilot |
+| Claude API (planning, vetting, writing, replies) | Most of the cost. The first Corporate run (56 people) was estimated at $0.50 to $1. A run now finds perhaps two to three times as many people, so expect roughly $1 to $3 per niche |
 | Gemini API | Searches are free up to 5,000 a month, so you pay only for tokens: about $1 to $2 |
 | Gmail, Google Sheets, Google Cloud | Free |
 | **Upfront** | Load $5 of Claude credit and the minimum Gemini prepayment (₹500). Most of it will be left over |
@@ -186,7 +186,7 @@ Then:
 
 ## Running the pilot
 
-The pilot runs in four stages. You check the work after stage 2 and before anything is sent in stage 3. Stage 4 runs on its own.
+The pilot runs in four stages. After stage 2, the host picks people and you check the emails. Nothing is sent before that. Stage 4 runs on its own.
 
 ### Stages 1 and 2: find and vet (no emails)
 
@@ -195,19 +195,33 @@ source .venv/bin/activate    # or your own venv name
 outreach niches                     # list niches and their short codes
 outreach find --niche CORP          # one niche, by the Code column in the Briefs tab
 outreach find --niche CORP,DEF      # several niches
-outreach find --all                 # or every niche in the Briefs tab (about 1 hour)
+outreach find --all                 # or every niche in the Briefs tab (several hours)
 ```
 
-`outreach find` never sends email. It searches Google, vets each person by reading their public pages, and ends with a summary per niche.
+`outreach find` never sends email. It searches Google, vets each person by reading their public pages, and ends with a summary per niche. It never chooses anyone: that is the host's job.
 
-- **Candidates tab:** the shortlist: at most `shortlist_size` (5) of the strongest people per niche, all scoring at least `min_fit_score` (75). Strength is the fit score, plus 5 if the vetter confirmed who they are, or minus 10 if it couldn't confirm anything. Only one person per company is picked. A niche can get fewer than 5, because a short strong list beats a padded one. People already in Candidates are never removed.
-- **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, how well it was verified, the vetter's reason, what to check, their LinkedIn and website, and how many pages it managed to open. Tick **Add to shortlist** to move anyone into Candidates. The AI's score is only advice.
+- **Taste tab:** what the host looks for, in plain sentences. The searches and the score follow it. Edit it whenever you learn something new. Put a niche code in the first column to apply a row to one niche only, or leave it empty for all.
+- **All found tab:** everyone found, in the order they were found, with a description, an episode idea, links, and what to check.
+- **Candidates tab:** only the people the host picked.
 
-The fit score and the verification are separate on purpose. A great founder with little online presence keeps a high score; the **Verified** column then says "Not confirmed" and **To check** lists what to look up (for example "Confirm she is still CEO", or "Check whether the product is original technology or a wrapper"). If our search found no LinkedIn, the LinkedIn cell says "Not found by search: please check". That is a gap in our search, not a mark against the person.
+### The host picks
+
+In **All found**, the host fills in two columns:
+
+| Column | What it's for |
+| --- | --- |
+| His pick | **Yes** moves the person to Candidates, whatever their score. **No** means not interested. Empty means not decided yet, and is never treated as a no |
+| Why (his words) | Optional, but a few words here teach the program the most |
+
+Run `outreach sync` to apply the picks. Changing a Yes, or clearing it, takes the person out of Candidates again unless they were already emailed.
+
+The last column, **Score (guide only)**, is the AI's guess at how much the host would like someone. It decides nothing. The picks and reasons guide every later search. To also update the scores of people still undecided, run `outreach rescore --niche CORP`. It costs very little, because it opens no pages and runs no searches.
+
+The score and the verification are separate on purpose. The **Verified** column says how much we could confirm, and **To check** lists what to look up (for example "Confirm she is still CEO"). If our search found no LinkedIn, the cell says "Not found by search: please check". That is a gap in our search, not a mark against the person.
 
 To confirm already-vetted people on their company websites without vetting them again, run `outreach confirm --niche CORP` (almost free). `outreach find` does this step by itself.
 
-To vet the same niche again after a change, add `--revet`. To also redo the searches, add `--replan`.
+To vet the same niche again after a change, add `--revet`. People the host picked are left as they are. To also redo the searches, add `--replan`.
 
 ### Your review: approve, and check the email
 
@@ -215,7 +229,7 @@ In the **Candidates** tab, each row has:
 
 | Column | What it's for |
 | --- | --- |
-| Fit score, Verified | How good a guest they'd be, and how much of that could be confirmed from pages the vetter opened |
+| Fit score, Verified | The AI's guess at how much the host would like them, and how much could be confirmed from pages the vetter opened |
 | Background | Role, the vetter's reasoning, key facts, media exposure, and who else at the company could speak if they can't |
 | To check | Things the vetter couldn't confirm, and sharp questions worth checking before you approve |
 | Approve | Tick to allow this person to be emailed. Leave it unticked to skip them |
@@ -226,7 +240,7 @@ In the **Candidates** tab, each row has:
 Then run:
 
 ```bash
-outreach sync                # saves your ticks, reasons and edited emails; refreshes the Sheet
+outreach sync                # saves the picks, your ticks, reasons and edited emails; refreshes the Sheet
 outreach refresh             # same, but never uses AI: only fills your latest Fact sheet and template into the previews
 ```
 
@@ -277,6 +291,7 @@ Keep `.env`, `credentials.json` and `token.json` private. They're listed in `.gi
 | `outreach/cli.py` | The `outreach` command and its subcommands |
 | `outreach/pipeline.py` | Runs each step. A future GUI would call this same class |
 | `outreach/finding.py` | Planner, Finder and duplicate merging |
+| `outreach/taste.py` | What the host looks for, learned from the Taste tab and their picks |
 | `outreach/vetting.py` | Vetter, contact finder and the email check |
 | `outreach/emailing.py` | Templates, Writer and Sender (pacing and follow-ups) |
 | `outreach/replies.py` | Reply sorting, the safety rules (`decide`) and the actions |

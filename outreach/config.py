@@ -13,12 +13,18 @@ object from a web form instead of from files.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
+
+
+# Settings from older versions. They may still be in your config.yaml, and are
+# ignored: the host now picks from everyone found, so there is no cut-off or cap.
+RETIRED = {"shortlist_size", "min_fit_score", "queries_per_niche"}
 
 
 @dataclass
@@ -39,9 +45,8 @@ class Settings:
     gemini_model: str = "gemini-3.5-flash-lite"
 
     # --- Finding people ----------------------------------------------------
-    queries_per_niche: int = 15  # Google searches the Finder runs per niche
-    shortlist_size: int = 5  # strongest people per niche written to the Candidates tab
-    min_fit_score: int = 75  # people below this never reach Candidates (All found shows everyone)
+    searches_per_niche: int = 30  # Google searches the Finder runs per niche
+    company_lookups: int = 20  # companies found without a name, whose leaders are looked up
     max_pages_per_person: int = 3  # pages Claude may open per person
 
     # --- Sending -------------------------------------------------------------
@@ -89,6 +94,13 @@ def load_settings(base_dir: str | Path = ".") -> Settings:
     config_file = base / "config.yaml"
     if config_file.exists():
         values = yaml.safe_load(config_file.read_text()) or {}
+
+    retired = RETIRED & set(values)
+    for key in retired:
+        values.pop(key)
+    if retired:
+        logging.getLogger(__name__).info("Ignoring old setting(s) in config.yaml, safe to delete: %s",
+                                         ", ".join(sorted(retired)))
 
     # Only accept keys we know about, so a typo in config.yaml is reported
     # instead of being silently ignored.

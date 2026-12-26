@@ -10,7 +10,8 @@ The `outreach` command.
     outreach find --niche CORP      one niche, by its code from the Briefs tab
     outreach find --niche CORP,DEF  several niches
     outreach find --niche CORP --revet   vet the same people again
-    outreach sync                   read your approvals, refresh the Sheet
+    outreach sync                   read the picks and approvals, refresh the Sheet
+    outreach rescore --niche CORP   update scores to match the host's picks so far
     outreach test --to you@x.com    send one test invitation to yourself
     outreach check                  check replies and send one due email, once
     outreach run                    keep running: send, follow up, handle replies
@@ -48,13 +49,17 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--all", action="store_true", help="every niche in the Briefs tab")
     f.add_argument("--replan", action="store_true", help="redo the searches for the niche")
     f.add_argument("--revet", action="store_true",
-                   help="vet again everyone already vetted (not approved or contacted)")
+                   help="vet again everyone already vetted, except people the host picked")
     c = sub.add_parser("confirm", help="confirm already-vetted people on their company websites")
     cg = c.add_mutually_exclusive_group(required=True)
     cg.add_argument("--niche", help="a niche's Code (or several, e.g. CORP,DEF)")
     cg.add_argument("--all", action="store_true", help="every niche")
+    r = sub.add_parser("rescore", help="update the scores of undecided people to match the host's picks")
+    rg = r.add_mutually_exclusive_group(required=True)
+    rg.add_argument("--niche", help="a niche's Code (or several, e.g. CORP,DEF)")
+    rg.add_argument("--all", action="store_true", help="every niche")
     sub.add_parser("niches", help="list the niches in the Briefs tab and their codes")
-    sub.add_parser("sync", help="read approvals and refresh the Sheet")
+    sub.add_parser("sync", help="read picks and approvals, and refresh the Sheet")
     sub.add_parser("refresh", help="like sync, but never uses AI: only rebuilds the email "
                                    "previews from the Fact sheet and templates")
     t = sub.add_parser("test", help="send one test invitation to yourself")
@@ -89,6 +94,8 @@ def main(argv: list[str] | None = None) -> int:
             Pipeline(settings).find(niche=args.niche, replan=args.replan, revet=args.revet)
         elif args.command == "confirm":
             Pipeline(settings).confirm(niche=args.niche)
+        elif args.command == "rescore":
+            Pipeline(settings).rescore(niche=args.niche)
         elif args.command == "niches":
             print(Pipeline(settings).niches())
         elif args.command == "sync":

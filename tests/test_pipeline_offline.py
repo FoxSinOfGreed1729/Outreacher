@@ -431,7 +431,7 @@ def test_vetter_records_pages_and_low_scores_stay_visible(settings, db):
 
     push_all_found(db, _AllFoundSheet())
     row = dict(zip(ALL_FOUND_HEADERS, _AllFoundSheet.rows[0]))
-    assert row["Name"] == "Pawan Kumar" and row["Fit score"] == 45 and row["Add to shortlist"] is False
+    assert row["Name"] == "Pawan Kumar" and row["Score (guide only)"] == 45 and row["His pick"] == ""
     assert "Pages opened: 0" in row["Notes"] and "Confirm he is still CEO" in row["To check"]
     assert row["Verified"].startswith("Not confirmed") and row["LinkedIn"].startswith("Not found")
 
@@ -514,11 +514,14 @@ def test_profile_lookup_survives_a_bad_answer(db):
 class _TickSheet:
     """Fake Sheet returning fixed ticks."""
 
-    def __init__(self, shortlist=None, approve=None):
-        self._s, self._a = shortlist or {}, approve or {}
+    def __init__(self, picks=None, approve=None, old_ticks=None):
+        self._p, self._a, self._old = picks or {}, approve or {}, old_ticks or {}
 
     def shortlist_ticks(self):
-        return self._s
+        return self._old
+
+    def picks(self):
+        return self._p
 
     def approvals(self):
         return self._a
@@ -534,8 +537,9 @@ def test_human_decides_who_is_emailed(settings, db):
     sender = Sender(settings, db, gmail)
     assert sender.next_due() is None  # nobody approved, nobody emailed
 
-    # Tick "Add to shortlist" in All found: moved to Candidates, still not emailable.
-    pull_approvals(db, _TickSheet(shortlist={low: True, rejected: False}))
+    # Picked in All found: moved to Candidates whatever the score, still not emailable.
+    pull_approvals(db, _TickSheet(picks={low: ("yes", "great story"), rejected: ("", "")}))
+    assert db.person(low)["pick_reason"] == "great story"
     assert db.person(low)["stage"] == "shortlisted"
     assert db.person(rejected)["stage"] == "rejected"
     assert sender.next_due() is None
@@ -548,6 +552,11 @@ def test_human_decides_who_is_emailed(settings, db):
     # Untick before sending: back to shortlisted, not sent.
     pull_approvals(db, _TickSheet(approve={low: False}))
     assert sender.next_due() is None
+
+    # Clearing the pick takes them out again, even if approved.
+    pull_approvals(db, _TickSheet(approve={low: True}))
+    pull_approvals(db, _TickSheet(picks={low: ("", "")}, approve={low: True}))
+    assert db.person(low)["stage"] == "vetted" and sender.next_due() is None
 
 
 # ---------------------------------------------------------------------------
@@ -683,6 +692,7 @@ def test_refresh_never_uses_ai(settings, db):
         written = None
 
         def shortlist_ticks(self): return {}
+        def picks(self): return {}
         def approvals(self): return {}
         def facts(self): return dict(FACTS, sender_name="Fox", signature="Fox")
         def templates(self): return {k: {"Key": k, "Subject": a, "Body": b} for k, a, b in STARTER_TEMPLATES}
@@ -697,6 +707,7 @@ def test_refresh_never_uses_ai(settings, db):
     pipe.s, pipe.db = settings, db
     pipe._claude = pipe._gemini = pipe._gmail = None
     pipe._sheet = Sheet()
+    db.set_kv("old_ticks_imported", "1")  # not an upgrade from an older version
 
     class Boom:
         def __getattr__(self, name):
@@ -708,33 +719,140 @@ def test_refresh_never_uses_ai(settings, db):
     assert "My name is Fox" in preview and "A line." in preview
 
 
-def test_shortlist_keeps_five_strongest_one_per_company(settings, db):
-    from outreach.sync import shortlist
+def _vetted(db, name, org, fit, **fields):
+    cid = db.upsert_campaign("Corporate", {"Niche": "Corporate", "Code": "CORP"})
+    _save_found(db, cid, {"name": name, "role": "CEO", "organisation": org}, [])
+    pid = db.one("SELECT id FROM people WHERE name = ?", (name,))["id"]
+    db.update_person(pid, **{"stage": "vetted", "fit_score": fit, "reason": f"Runs {org}.", **fields})
+    return pid
+
+
+def test_old_ticks_become_picks_only_when_made_by_hand(db):
+    """The old program ticked its own top 15; only the other ticks show the host's taste."""
+    from outreach.sync import pull_approvals
+
+    auto = [_vetted(db, f"Auto {chr(97 + i)}", f"Org {i}", 90 - i, stage="shortlisted") for i in range(15)]
+    db.update_person(auto[0], stage="approved")                              # an accidental Approve
+    db.update_person(auto[1], stage="emailed", gmail_thread_id="t1")         # already contacted
+    synced = _vetted(db, "By Hand", "HeliTaxii", 55, stage="shortlisted")    # ticked and synced
+    waiting = _vetted(db, "Just Ticked", "Niqo", 72)                         # ticked, not synced yet
+    skipped = _vetted(db, "Not Ticked", "Chumbak", 72)
+
+    ticks = {i: True for i in auto + [synced, waiting]} | {skipped: False}
+    sheet = _TickSheet(old_ticks=ticks, approve={auto[0]: True})
+    pull_approvals(db, sheet)
+    pull_approvals(db, sheet)  # a second sync changes nothing
+
+    assert [db.person(i)["pick"] for i in (synced, waiting)] == ["yes", "yes"]
+    assert db.person(waiting)["stage"] == "shortlisted"
+    assert db.person(auto[0])["stage"] == "vetted" and not db.person(auto[0])["pick"]
+    assert db.person(auto[1])["stage"] == "emailed"
+    assert db.person(skipped)["stage"] == "vetted" and not db.person(skipped)["pick"]
+
+
+def test_picks_are_read_from_the_sheet_and_blank_is_undecided():
+    from outreach.sheet import ALL_FOUND_HEADERS, read_picks
+
+    def row(pid, pick, why=""):
+        return [str(pid), "Corporate", "Name", pick, why]
+    assert read_picks([ALL_FOUND_HEADERS, row(1, "Yes", "robotics"), row(2, "No"), row(3, ""), ["4"]]) == {
+        1: ("yes", "robotics"), 2: ("no", ""), 3: ("", ""), 4: ("", "")}
+    assert read_picks([["ID", "Name", "Add to shortlist"], ["1", "Name", "TRUE"]]) == {}  # old layout
+
+
+def test_taste_uses_picks_and_never_treats_blank_as_no(db):
+    from outreach.taste import taste_text
+
+    yes = _vetted(db, "Govind Nair", "HeliTaxii", 55, stage="shortlisted", pick="yes", pick_reason="very innovative")
+    _vetted(db, "Undecided Person", "Chumbak", 72)
+    rows = [{"Niche code (empty = all)": "corp", "What he looks for": "Deep tech"},
+            {"Niche code (empty = all)": "", "What he looks for": "A good story"},
+            {"Niche code (empty = all)": "GEO", "What he looks for": "Diplomats"}]
+    text = taste_text(db, rows, {"Niche": "Corporate", "Code": "CORP"}, db.person(yes)["campaign_id"])
+    assert "Deep tech" in text and "A good story" in text and "Diplomats" not in text
+    assert "Govind Nair" in text and "very innovative" in text
+    assert "Undecided Person" not in text and "turned down" not in text
+
+
+def test_rescore_touches_only_undecided_people(db):
+    from outreach.taste import rescore
+
+    picked = _vetted(db, "Picked", "HeliTaxii", 55, stage="shortlisted", pick="yes")
+    refused = _vetted(db, "Refused", "Paywint", 35, pick="no")
+    waiting = _vetted(db, "Waiting", "Pixxel", 60)
+    claude = FakeClaude({"rescore": [{"scores": [{"id": waiting, "score": 91}, {"id": picked, "score": 1},
+                                                 {"id": 999, "score": 50}]}]})
+    assert rescore(db, claude, db.person(waiting)["campaign_id"], "taste") == 1
+    assert [db.person(i)["fit_score"] for i in (picked, refused, waiting)] == [55, 35, 91]
+
+
+def test_companies_without_a_name_get_a_founder_search(db):
+    from outreach.finding import find_people
 
     cid = db.upsert_campaign("Corporate", {"Niche": "Corporate"})
-    people = [  # name, organisation, fit, verification
-        ("Naga Bharath Daka", "Skyroot Aerospace", 88, "confirmed"),
-        ("Pawan Kumar Chandana", "Skyroot Aerospace Pvt. Ltd.", 85, "unconfirmed"),
-        ("Suyash Singh", "GalaxEye", 80, "confirmed"),
-        ("Srinath Ravichandran", "AgniKul Cosmos", 80, "partly"),
-        ("Rahul Rawat", "Digantara", 80, "unconfirmed"),
-        ("Awais Ahmed", "Pixxel", 78, "partly"),
-        ("Nand Kishore Chaudhary", "Jaipur Rugs", 78, "confirmed"),
-        ("Saahil Goel", "Shiprocket", 77, "partly"),
-        ("Low Score", "Somewhere", 70, "confirmed"),
-    ]
-    for name, org, fit, ver in people:
-        _save_found(db, cid, {"name": name, "role": "CEO", "organisation": org}, [])
-        pid = db.one("SELECT id FROM people WHERE name = ?", (name,))["id"]
-        db.update_person(pid, stage="vetted", fit_score=fit, verification=ver)
-    settings.shortlist_size, settings.min_fit_score = 5, 75
-    shortlist(db, settings)
-    chosen = [r["name"] for r in db.all("SELECT name FROM people WHERE stage = 'shortlisted' ORDER BY id")]
-    assert chosen == ["Naga Bharath Daka", "Suyash Singh", "Srinath Ravichandran", "Awais Ahmed",
-                      "Nand Kishore Chaudhary"]
-    # A second run adds nobody: the niche is full, and nobody is removed.
-    shortlist(db, settings)
-    assert db.one("SELECT COUNT(*) AS n FROM people WHERE stage = 'shortlisted'")["n"] == 5
+    db.execute("UPDATE campaigns SET profile_json = '{}', queries_json = ? WHERE id = ?",
+               (json.dumps(["Bengaluru robotics startups"]), cid))
+
+    class Gemini:
+        prompts = []
+
+        def search(self, *, purpose, prompt):
+            self.prompts.append(prompt)
+            people = ([{"name": "", "organisation": "Niqo Robotics Pvt Ltd"}, {"name": "", "organisation": "Skyroot"},
+                       {"name": "Naga Bharath Daka", "organisation": "Skyroot"}] if len(self.prompts) == 1
+                      else [{"name": "Jaisimha Rao", "organisation": "Niqo Robotics"}])
+            return SearchResult(text=json.dumps(people))
+
+    gemini = Gemini()
+    assert find_people(db, gemini, cid, company_lookups=20) == 2
+    assert len(gemini.prompts) == 2 and "Niqo Robotics" in gemini.prompts[1]  # Skyroot's founder was known
+
+
+def test_find_lists_everyone_and_shortlists_nobody(settings, db):
+    """A whole `find` run: the taste reaches the planner and vetter, and only the host shortlists."""
+    from outreach.pipeline import Pipeline
+    from outreach.sheet import ALL_FOUND_HEADERS
+
+    class Sheet(_TickSheet):
+        found = candidates = None
+        def niche_briefs(self, keys): return [{"Niche": "Corporate", "Code": "CORP"}]
+        def taste(self): return [{"Niche code (empty = all)": "", "What he looks for": "Robotics"}]
+        def facts(self): return FACTS
+        def templates(self): return TEMPLATES
+        def candidate_rows(self): return []
+        def write_candidates(self, rows): self.candidates = rows
+        def write_activity(self, rows): pass
+        def write_all_found(self, rows): self.found = rows
+
+    class Claude(FakeClaude):
+        prompts, last_fetch = {}, {"opened": 0, "failed": 0, "errors": []}
+        def json(self, *, purpose, prompt, **kw):
+            self.prompts[purpose] = prompt
+            return super().json(purpose=purpose)
+
+    class Gemini:
+        def search(self, *, purpose, prompt):
+            people = [{"name": "Jaisimha Rao", "role": "CEO", "organisation": "Niqo Robotics"}]
+            return SearchResult(text=json.dumps(people if purpose == "finder" else {}))
+
+    pipe = Pipeline.__new__(Pipeline)
+    pipe.s, pipe.db, pipe._gmail, pipe._sheet, pipe._gemini = settings, db, None, Sheet(), Gemini()
+    pipe._claude = Claude({"planner": [{"profile": {}, "queries": ["robotics founders"]}],
+                           "vetter": [_verdict(fit_score=99, city="Bengaluru", episode_idea="Robots that weed farms.")]})
+    pipe.find(niche="CORP")
+
+    assert "Robotics" in Claude.prompts["planner"] and "Robotics" in Claude.prompts["vetter"]
+    row = dict(zip(ALL_FOUND_HEADERS, pipe._sheet.found[0]))
+    assert row["Name"] == "Jaisimha Rao" and row["His pick"] == "" and row["City"] == "Bengaluru"
+    assert row["Episode idea"] == "Robots that weed farms." and len(pipe._sheet.found[0]) == len(ALL_FOUND_HEADERS)
+    assert pipe._sheet.candidates == []  # even a score of 99 is not shortlisted by the program
+
+
+def test_old_config_settings_are_ignored(tmp_path):
+    from outreach.config import load_settings
+
+    (tmp_path / "config.yaml").write_text("shortlist_size: 5\nmin_fit_score: 75\nqueries_per_niche: 15\n")
+    assert load_settings(tmp_path).searches_per_niche == 30
 
 
 def test_company_site_confirms_a_person(db, monkeypatch):

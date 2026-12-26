@@ -11,7 +11,8 @@ For each person the Finder found:
    vetting with nothing to read.
 2. Vetter (Claude Haiku with web fetch) opens the most useful of those pages
    and judges two things separately:
-     - fit: how good a guest they would be, assuming what we found is true
+     - fit: how likely the host is to pick them, assuming what we found is
+       true. This is only a guide: the host chooses from everyone found.
      - verification: how much of that we could actually confirm
    Anything it could not confirm goes into a "to check" list for you, instead
    of lowering the score. Only a clear mismatch with the brief, or pages that
@@ -104,10 +105,12 @@ on pages you open, such as an About, Team or Contact page.
 
 Judge two things SEPARATELY:
 
-1. fit_score (0-100): how good a guest they would be for this brief,
-   ASSUMING the information you have is accurate. Weigh relevance to the
-   brief, what they have built or done, how interesting their story is likely
-   to be for the audience, and credibility. Lack of past podcasts or media is
+1. fit_score (0-100): how likely the host is to pick this person for this
+   brief, ASSUMING the information you have is accurate. If you are told what
+   the host looks for and whom they picked, that matters most. Otherwise weigh
+   relevance to the brief, what they have built or done, how interesting their
+   story is likely to be for the audience, and credibility. The score is only a
+   guide; the host sees everyone and decides. Lack of past podcasts or media is
    NOT a reason for a low score: many great guests have never been on a
    podcast. Missing or unopenable pages are NOT a reason for a low score.
 
@@ -125,6 +128,9 @@ whether the product is original technology or a wrapper around third-party
 AI models", "Confirm the company is Indian-founded").
 
 Also:
+- city: the city they or their organisation are based in, or "" if unknown.
+- episode_idea: one plain sentence on the story an episode with them could
+  tell. Base it only on what you were given or read. "" if there is too little.
 - media_exposure: one line on past podcasts, TV, talks or press, or
   "None found" (this is information, not a requirement).
 - alternative_speaker: if the person is very senior or busy, or seems
@@ -148,6 +154,8 @@ VETTER_SCHEMA = {
         "to_check": {"type": "array", "items": {"type": "string"}},
         "media_exposure": {"type": "string"},
         "alternative_speaker": {"type": "string"},
+        "city": {"type": "string"},
+        "episode_idea": {"type": "string"},
         "role": {"type": "string"},
         "organisation": {"type": "string"},
         "evidence": {"type": "array", "items": {
@@ -165,7 +173,7 @@ VETTER_SCHEMA = {
         "website_url": {"type": "string"},
     },
     "required": ["identity", "disqualified", "disqualify_reason", "fit_score", "reason", "to_check",
-                 "media_exposure", "alternative_speaker", "role", "organisation", "evidence",
+                 "media_exposure", "alternative_speaker", "city", "episode_idea", "role", "organisation", "evidence",
                  "appearances", "email", "email_source_url", "linkedin_url", "website_url"],
     "additionalProperties": False,
 }
@@ -185,8 +193,8 @@ def verification_level(identity: str, pages_opened: int, evidence_count: int) ->
     return "partly"
 
 
-def vet_person(db: Database, claude: Claude, person_id: int, max_pages: int) -> None:
-    """Vet one person and store the result. Stage becomes 'vetted' or 'rejected'."""
+def vet_person(db: Database, claude: Claude, person_id: int, max_pages: int, taste: str = "") -> None:
+    """Vet one person and store the result. ``taste`` is what the host looks for. Stage becomes 'vetted' or 'rejected'."""
     p = db.person(person_id)
     camp = db.campaign(p["campaign_id"])
     brief = json.loads(camp["brief_json"])
@@ -197,6 +205,7 @@ def vet_person(db: Database, claude: Claude, person_id: int, max_pages: int) -> 
         f"Niche: {camp['niche']}\n"
         f"Brief: {json.dumps(brief, ensure_ascii=False)}\n"
         f"Guest profile: {camp['profile_json']}\n\n"
+        + (f"{taste}\n\n" if taste else "") +
         f"Person: {p['name']}\n"
         f"Search said: {p['role']} at {p['organisation']}. {p['found_reason']}\n"
         + "\n".join(x for x in known if x) + "\n"
@@ -230,6 +239,7 @@ def vet_person(db: Database, claude: Claude, person_id: int, max_pages: int) -> 
         reason=v["reason"], notes=". ".join(notes),
         verification=verified, to_check_json=to_check,
         media_exposure=v["media_exposure"], alternative_speaker=v["alternative_speaker"],
+        city=v.get("city", ""), episode_idea=v.get("episode_idea", ""),
         role=v["role"] or p["role"], organisation=v["organisation"] or p["organisation"],
         evidence_json=v["evidence"], appearances_json=v["appearances"],
         appearance_count=len(v["appearances"]),

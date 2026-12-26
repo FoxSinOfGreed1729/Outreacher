@@ -10,7 +10,8 @@ Tables
 campaigns  one row per niche brief
 people     one row per candidate; ``stage`` tracks where they are:
            found -> vetted -> shortlisted -> approved -> emailed -> replied
-           -> yes / no / closed (plus "later", "needs_you", "rejected")
+           -> yes / no / closed (plus "later", "needs_you", "rejected").
+           Only the host's pick moves someone from vetted to shortlisted.
 messages   every email we sent or received, linked to a person
 decisions  every AI decision on a reply, and whether you were alerted
 usage      AI calls and their estimated cost, for the spend report
@@ -139,7 +140,10 @@ class Database:
         """
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(people)")}
         for col in ("decision_reason", "custom_subject", "custom_body", "verification",
-                    "to_check_json", "media_exposure", "alternative_speaker", "website_url", "conversation_topic"):
+                    "to_check_json", "media_exposure", "alternative_speaker", "website_url", "conversation_topic",
+                    # the host's pick in All found (yes / no / empty) and why, plus their city
+                    # and a possible episode, which help the host choose
+                    "pick", "pick_reason", "city", "episode_idea"):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE people ADD COLUMN {col} TEXT")
 
