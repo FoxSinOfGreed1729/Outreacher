@@ -35,7 +35,11 @@ No Sheet yet? Run `guests new-sheet` instead. If Google says the sign-in has exp
    Each niche gets its own tab, named after it. Asking for the same niche again adds to its tab.
 3. In the niche's tab, tick **Pick** on the ones you want. To add your own, type it in the Topic
    column on the next empty row and tick it.
+   A few words in **Your notes** on why you like or dislike a topic help too: ticks and notes
+   from every niche shape the suggestions for the next one.
 4. `guests picked` lists what you chose. Phase 2 will start from that list.
+
+The aim is only to find people. Contacting them is done by hand.
 
 Run `guests topics` again for more ideas. It skips topics already in any tab, uses the ones you
 ticked as a guide, and never changes existing rows.

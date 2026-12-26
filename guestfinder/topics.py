@@ -50,7 +50,10 @@ A good topic:
 - Does not overlap much with the other topics you suggest.
 
 Stay inside the niche you are given. Use what you are told about the show and
-its taste to choose and order the topics, best fit first. Include one or two
+its taste to choose and order the topics, best fit first. The topics the team
+chose before, and their notes, show what they like: carry over the reason they
+liked a topic, not its subject. A topic they have not chosen is undecided, not
+rejected, unless their note says so. Include one or two
 topics the team may not have thought of.
 
 For each topic write, in plain and short English:
@@ -80,16 +83,26 @@ def build_prompt(niche: str, count: int, show: dict[str, str], existing: list[di
         parts.append(f"What the team wants from this niche: {notes}")
     if show:
         parts.append("About the show:\n" + json.dumps(show, ensure_ascii=False, indent=2))
-    picked = [t["topic"] for t in existing if t["picked"]]
+    # Ticks and reasons from every niche so far, so each niche teaches the next one.
+    picked = [_with_reason(t) for t in existing if t["picked"]]
     if picked:
-        parts.append("Topics the team already chose (a guide to their taste):\n- "
-                     + "\n- ".join(picked))
+        parts.append("Topics the team chose, in this niche and others. Learn their taste from "
+                     "these:\n- " + "\n- ".join(picked))
+    commented = [_with_reason(t) for t in existing if t["notes"] and not t["picked"]]
+    if commented:
+        parts.append("Topics they have not chosen but commented on:\n- " + "\n- ".join(commented))
     if existing:
         parts.append("Already on the list, under this niche or another, so do not suggest these "
                      "or close variations:\n- "
                      + "\n- ".join(t["topic"] for t in existing))
     parts.append(f"Suggest {count} topics.")
     return "\n\n".join(parts)
+
+
+def _with_reason(topic: dict) -> str:
+    """One earlier topic, with its niche, what it covers and the team's note if there is one."""
+    line = f"{topic['niche']} / {topic['topic']}: {topic['covers']}"
+    return line + (f" Their note: {topic['notes']}" if topic["notes"] else "")
 
 
 def suggest_topics(client: anthropic.Anthropic, model: str, niche: str, count: int,

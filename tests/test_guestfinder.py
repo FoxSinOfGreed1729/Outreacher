@@ -59,6 +59,11 @@ class FakeSheets:
         return NS(execute=dict)
 
 
+def listed(name, picked=False, notes="", niche="Corporate"):
+    """A topic as it is read back from the Sheet."""
+    return dict(topic(name), niche=niche, picked=picked, notes=notes)
+
+
 def topic(name):
     return dict(topic=name, covers="c", why="w", examples="e", where_to_look="l")
 
@@ -114,20 +119,23 @@ def test_niches_that_cannot_be_a_tab(niche):
 
 
 def test_repeats_are_dropped():
-    existing = [{"topic": "Waste-to-Wealth", "picked": True}]
+    existing = [listed("Waste-to-Wealth", picked=True)]
     client = fake_claude(["waste to wealth", "Robotics", "robotics", "Biotech"])
     got = suggest_topics(client, "m", "corporate", 12, {}, existing)
     assert [t["topic"] for t in got] == ["Robotics", "Biotech"]
 
 
-def test_prompt_carries_the_show_notes_and_picks():
-    prompt = build_prompt("corporate", 5, {"Audience": "600k"},
-                          [{"topic": "Space", "picked": True}, {"topic": "Fintech", "picked": False}],
-                          "founders only")
-    chosen, listed = prompt.split("Already on the list")
-    assert "600k" in chosen and "founders only" in chosen
-    assert "Space" in chosen and "Fintech" not in chosen
-    assert "Fintech" in listed and "Suggest 5 topics" in listed
+def test_prompt_carries_the_show_notes_ticks_and_reasons():
+    prompt = build_prompt("Defence", 5, {"Audience": "600k"}, [
+        listed("Space", picked=True, notes="close to ISRO videos"), listed("Batteries"),
+        listed("Fintech", notes="too dry")], "veterans too")
+    before, chosen = prompt.split("Topics the team chose")
+    chosen, commented = chosen.split("Topics they have not chosen")
+    commented, everything = commented.split("Already on the list")
+    assert "Defence" in before and "600k" in before and "veterans too" in before
+    assert "Corporate / Space" in chosen and "close to ISRO videos" in chosen
+    assert "Fintech" not in chosen and "too dry" in commented and "Batteries" not in commented
+    assert "Batteries" in everything and "Suggest 5 topics" in everything
 
 
 @pytest.mark.parametrize("reason", ["refusal", "max_tokens", "schema_enforcement_failed"])
@@ -150,7 +158,8 @@ def test_whole_flow_from_the_command_line(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "get_credentials", lambda settings: None)
     monkeypatch.setattr(cli, "TopicSheet", lambda creds, sid="": TopicSheet(creds, sid, api=fake))
     monkeypatch.setattr(cli.anthropic, "Anthropic",
-                        lambda **kw: fake_claude(["Robotics", "Biotech"], calls=calls))
+                        lambda **kw: fake_claude(["Submarines"] if calls else ["Robotics", "Biotech"],
+                                                 calls=calls))
 
     assert cli.main(["topics", "corporate"]) == 1  # no Sheet connected yet
     assert cli.main(["connect", SHEET_ID]) == 0
@@ -161,3 +170,8 @@ def test_whole_flow_from_the_command_line(tmp_path, monkeypatch, capsys):
     assert cli.main(["picked"]) == 0
     out = capsys.readouterr().out
     assert "Corporate: Biotech" in out and "Robotics" not in out
+
+    # The next niche gets its own tab, and is shaped by the tick in the first one.
+    assert cli.main(["topics", "defence"]) == 0
+    assert "Corporate / Biotech" in calls[1]["messages"][0]["content"]
+    assert [r[1] for r in fake.tabs["Defence"][1:]] == ["Submarines"]
