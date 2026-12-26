@@ -23,6 +23,7 @@ from .replies import ReplyHandler
 from .sheet import Sheet
 from .sync import (pull_approvals, pull_reviews, push_activity, push_all_found,
                    push_candidates, shortlist)
+from .confirming import confirm_on_company_site
 from .vetting import find_contact, look_up_profile, vet_person
 
 log = logging.getLogger(__name__)
@@ -107,10 +108,50 @@ class Pipeline:
             for i, p in enumerate(todo, 1):
                 log.info("Vetting %d/%d: %s", i, len(todo), p["name"])
                 vet_person(self.db, self.claude, p["id"], self.s.max_pages_per_person)
+                self.db.execute("DELETE FROM kv WHERE key = ?", (f"site_checked:{p['id']}",))
+            self._confirm_niche(cid)
 
         shortlist(self.db, self.s)
         self.sync()
         self._log_find_summary([b["Niche"].strip() for b in briefs])
+
+    def _confirm_niche(self, cid: int) -> int:
+        """
+        For good fits not yet confirmed, read their company's own About, Team
+        and News pages to confirm them (plain download; a small AI call only
+        when their name is found). Each person is checked once per vetting.
+        """
+        people = self.db.people(
+            "campaign_id = ? AND stage IN ('vetted', 'shortlisted', 'approved') AND fit_score >= ? "
+            "AND COALESCE(verification, '') != 'confirmed' AND gmail_thread_id IS NULL",
+            (cid, self.s.min_fit_score))
+        confirmed = 0
+        for i, p in enumerate(people, 1):
+            flag = f"site_checked:{p['id']}"
+            if self.db.get_kv(flag):
+                continue
+            log.info("Checking company site %d/%d: %s", i, len(people), p["name"])
+            confirmed += confirm_on_company_site(self.db, self.claude, p["id"])
+            self.db.set_kv(flag, "1")
+        if people:
+            log.info("Confirmed %d more on their company sites", confirmed)
+        return confirmed
+
+    def confirm(self, niche: str | None = None) -> None:
+        """
+        `outreach confirm`: run the company-site check on people already vetted,
+        without vetting them again, then refresh the shortlist and the Sheet.
+        """
+        briefs = self.sheet.niche_briefs(niche) if niche else self.sheet.briefs()
+        for brief in briefs:
+            camp = self.db.one("SELECT id FROM campaigns WHERE niche = ?", (brief["Niche"].strip(),))
+            if not camp:
+                log.info("=== %s === not searched yet; run outreach find first", brief["Niche"].strip())
+                continue
+            log.info("=== %s ===", brief["Niche"].strip())
+            self._confirm_niche(camp["id"])
+        shortlist(self.db, self.s)
+        self.sync()
 
     def _log_find_summary(self, niches: list[str]) -> None:
         """Say plainly what the run produced, per niche, and where to look."""

@@ -735,3 +735,60 @@ def test_shortlist_keeps_five_strongest_one_per_company(settings, db):
     # A second run adds nobody: the niche is full, and nobody is removed.
     shortlist(db, settings)
     assert db.one("SELECT COUNT(*) AS n FROM people WHERE stage = 'shortlisted'")["n"] == 5
+
+
+def test_company_site_confirms_a_person(db, monkeypatch):
+    from outreach import confirming, vetting
+
+    site = {
+        "https://www.pixxel.space/": '<html><a href="/about-us">About us</a> <a href="/careers">Jobs</a>'
+                                     '<a href="https://twitter.com/x">Team on X</a></html>',
+        "https://www.pixxel.space/about-us": "<html><script>var x=1;</script><h2>Leadership</h2>"
+                                             "<p>Awais Ahmed</p><p>Founder &amp; CEO</p>"
+                                             "<p>Write to awais@pixxel.space</p></html>",
+    }
+
+    class Resp:
+        def __init__(self, text):
+            self.text, self.status_code, self.headers = text, 200, {"Content-Type": "text/html"}
+
+    fetched = []
+
+    def fake_get(url, **_kw):
+        fetched.append(url)
+        if url in site:
+            return Resp(site[url])
+        raise confirming.requests.RequestException("not found")
+
+    monkeypatch.setattr(confirming.requests, "get", fake_get)
+    monkeypatch.setattr(vetting.requests, "get", fake_get)
+
+    pid = _one_person(db, "Awais Ahmed")
+    db.update_person(pid, stage="vetted", fit_score=78, verification="partly",
+                     website_url="https://www.pixxel.space/",
+                     to_check_json=["Confirm he is Founder and CEO", "Check the podcast episode"])
+    claude = FakeClaude({"confirm": [dict(confirmed=True, role="Founder & CEO",
+                                          claim="Listed as Founder & CEO under Leadership",
+                                          source_url="https://www.pixxel.space/about-us",
+                                          email="awais@pixxel.space", resolved=[0])]})
+    assert confirming.confirm_on_company_site(db, claude, pid)
+    p = db.person(pid)
+    assert p["verification"] == "confirmed" and p["role"] == "Founder & CEO"
+    assert json.loads(p["to_check_json"]) == ["Check the podcast episode"]
+    assert json.loads(p["evidence_json"])[0]["source_url"].endswith("/about-us")
+    assert p["email"] == "awais@pixxel.space" and p["email_verified"] == 1
+    assert "https://twitter.com/x" not in fetched  # other sites are never followed
+
+
+def test_company_site_without_the_name_uses_no_ai(db, monkeypatch):
+    from outreach import confirming
+
+    class Resp:
+        text, status_code, headers = "<html><a href='/team'>Team</a> Someone Else</html>", 200, {}
+
+    monkeypatch.setattr(confirming.requests, "get", lambda url, **kw: Resp())
+    pid = _one_person(db, "Rahul Rawat")
+    db.update_person(pid, website_url="https://digantara.co.in/", verification="unconfirmed")
+    assert not confirming.confirm_on_company_site(db, FakeClaude({}), pid)  # FakeClaude({}) fails if called
+    p = db.person(pid)
+    assert p["verification"] == "unconfirmed" and "Name not found" in p["notes"]

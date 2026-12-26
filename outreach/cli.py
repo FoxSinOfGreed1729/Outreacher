@@ -6,6 +6,7 @@ The `outreach` command.
     outreach find --all             find and vet people for every niche
     outreach niches                 list the niches and their short codes
     outreach refresh                rebuild email previews from the Fact sheet, no AI used
+    outreach confirm --niche CORP   confirm vetted people on their company websites
     outreach find --niche CORP      one niche, by its code from the Briefs tab
     outreach find --niche CORP,DEF  several niches
     outreach find --niche CORP --revet   vet the same people again
@@ -48,6 +49,10 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--replan", action="store_true", help="redo the searches for the niche")
     f.add_argument("--revet", action="store_true",
                    help="vet again everyone already vetted (not approved or contacted)")
+    c = sub.add_parser("confirm", help="confirm already-vetted people on their company websites")
+    cg = c.add_mutually_exclusive_group(required=True)
+    cg.add_argument("--niche", help="a niche's Code (or several, e.g. CORP,DEF)")
+    cg.add_argument("--all", action="store_true", help="every niche")
     sub.add_parser("niches", help="list the niches in the Briefs tab and their codes")
     sub.add_parser("sync", help="read approvals and refresh the Sheet")
     sub.add_parser("refresh", help="like sync, but never uses AI: only rebuilds the email "
@@ -82,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
             print("Its ID was saved in config.yaml. Fill in the Fact sheet tab next.")
         elif args.command == "find":
             Pipeline(settings).find(niche=args.niche, replan=args.replan, revet=args.revet)
+        elif args.command == "confirm":
+            Pipeline(settings).confirm(niche=args.niche)
         elif args.command == "niches":
             print(Pipeline(settings).niches())
         elif args.command == "sync":

@@ -29,6 +29,7 @@ Briefs (Sheet) -> Planner (Claude) -> Finder (Gemini + Google)
 | Planner | Claude Haiku 5.5 | Turns each niche brief into a guest profile and 15 varied Google searches |
 | Finder | Gemini 3.5 Flash-Lite with Google Search | Runs the searches and lists named people, with the pages they appear on |
 | Profile lookup | Gemini with Google Search | For everyone found, searches their name and company for the company website, their LinkedIn link (from search results only; LinkedIn is never opened), interviews and articles, and a published email |
+| Company-site check | Plain code, plus a small Claude call only when the name is found | For good fits not yet confirmed, downloads the company's homepage and its About, Team, Leadership and News pages, and looks for the person's name. If the page shows their role, they become Confirmed, with the page as evidence. An email written there is kept if it's clearly theirs |
 | Vetter | Claude Haiku 5.5 with web fetch | Opens the best of those pages and scores fit from 0 to 100 as if the information is accurate. Separately says how much it could confirm, and lists anything you should check. Only a clear mismatch with the brief, or a mixed-up identity, leads to a rejection. Past podcasts are shown as information, not required |
 | Email check | Plain code | Downloads the page and confirms the email is really written on it. Unconfirmed emails are never used |
 | Writer | Claude Haiku 5.5 | Writes a respectful greeting ("Dr. Sharma") and one sentence about something real the person did. Everything else is your template |
@@ -203,6 +204,8 @@ outreach find --all                 # or every niche in the Briefs tab (about 1 
 - **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, how well it was verified, the vetter's reason, what to check, their LinkedIn and website, and how many pages it managed to open. Tick **Add to shortlist** to move anyone into Candidates. The AI's score is only advice.
 
 The fit score and the verification are separate on purpose. A great founder with little online presence keeps a high score; the **Verified** column then says "Not confirmed" and **To check** lists what to look up (for example "Confirm she is still CEO", or "Check whether the product is original technology or a wrapper"). If our search found no LinkedIn, the LinkedIn cell says "Not found by search: please check". That is a gap in our search, not a mark against the person.
+
+To confirm already-vetted people on their company websites without vetting them again, run `outreach confirm --niche CORP` (almost free). `outreach find` does this step by itself.
 
 To vet the same niche again after a change, add `--revet`. To also redo the searches, add `--replan`.
 
