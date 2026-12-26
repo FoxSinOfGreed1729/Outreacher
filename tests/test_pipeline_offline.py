@@ -599,3 +599,24 @@ def test_old_database_is_upgraded(tmp_path):
     cols = {r["name"] for r in db.all("PRAGMA table_info(people)")}
     assert {"decision_reason", "custom_subject", "custom_body", "verification", "to_check_json",
             "media_exposure", "alternative_speaker", "website_url"} <= cols
+
+
+def test_warm_template_fills_every_field(db):
+    from outreach.emailing import first_email, write_personal_parts
+    from outreach.sheet import STARTER_TEMPLATES
+
+    templates = {k: {"Key": k, "Subject": sub, "Body": body} for k, sub, body in STARTER_TEMPLATES}
+    facts = dict(FACTS, sender_name="Fox", episode_length="60 to 90 minutes",
+                 recording_mode="over a video call or in person in Delhi", signature="Fox")
+    pid = _one_person(db, "Bharath Daka")
+    claude = FakeClaude({"writer": [dict(
+        greeting_name="Mr. Daka",
+        personal_line="I recently came across your NDTV conversation around Skyroot's launch.",
+        conversation_topic="about that journey and what it means for India's space sector",
+        linkedin_message="Hello")]})
+    write_personal_parts(db, claude, pid, facts)
+    subject, body = first_email(db.person(pid), facts, templates)
+    assert subject == "Would you join Asha on The India Hour?"
+    assert "{" not in body and "Dear Mr. Daka," in body
+    assert "a conversation about that journey and what it means for India's space sector." in body
+    assert body.rstrip().endswith("I won't write again.")

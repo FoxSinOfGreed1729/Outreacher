@@ -139,7 +139,7 @@ class Database:
         """
         have = {r["name"] for r in self.conn.execute("PRAGMA table_info(people)")}
         for col in ("decision_reason", "custom_subject", "custom_body", "verification",
-                    "to_check_json", "media_exposure", "alternative_speaker", "website_url"):
+                    "to_check_json", "media_exposure", "alternative_speaker", "website_url", "conversation_topic"):
             if col not in have:
                 self.conn.execute(f"ALTER TABLE people ADD COLUMN {col} TEXT")
 

@@ -69,35 +69,56 @@ def template_values(person, facts: dict, **extra) -> dict:
     """Collect every value a template may use: the Fact sheet plus this person's details."""
     values = dict(facts)
     values.update(greeting_name=person["greeting_name"] or person["name"],
-                  name=person["name"], personal_line=person["personal_line"] or "")
+                  name=person["name"], personal_line=person["personal_line"] or "",
+                  conversation_topic=_get(person, "conversation_topic") or "about your work and the story behind it")
     values.update(extra)
     return values
+
+
+def _get(person, key: str) -> str:
+    """Read an optional column, which older rows or test fixtures may not have."""
+    try:
+        return person[key] or ""
+    except (IndexError, KeyError):
+        return ""
 
 
 # ---------------------------------------------------------------------------
 # Writer
 # ---------------------------------------------------------------------------
-WRITER_SYSTEM = """You help write a polite invitation from an Indian podcast to a
-potential guest. You write only two small parts; the rest is a fixed template.
+WRITER_SYSTEM = """You help write a warm, polite invitation from an Indian podcast to a
+potential guest. You write only a few small parts; the rest is a fixed template.
+The email should read like a real person wrote it to this one guest, not like
+a template, and should be respectful and gracious rather than matter-of-fact.
 
 1. greeting_name: how to address them respectfully in an Indian professional
    email, e.g. "Dr. Sharma", "Prof. Iyer", "Lt Gen Singh", "Ms. Rao",
    "Mr. Menon". Use a rank or title only if the evidence shows it.
-2. personal_line: one or two sentences that mention one specific, real thing
-   they did (a book, talk, article, interview, role), taken only from the
-   evidence given. Warm, sincere, not flattering, no exclamation marks.
-   Never invent or exaggerate.
-3. linkedin_message: a LinkedIn connection note under 280 characters that
-   says who we are and invites them, using the same real detail."""
+2. personal_line: one or two sentences, in the first person, that pick ONE
+   specific, real thing they did (an interview, talk, book, article, company,
+   milestone) and respond to it sincerely, e.g. "I recently came across your
+   NDTV conversation around Skyroot's launch, and it was wonderful to hear how
+   your team has built India's private orbital launch capability from the
+   ground up." Use only the evidence given. Do not list several sources, do
+   not say things were "widely reported", do not claim the sender has followed
+   them for years, no flattery, no exclamation marks. Never invent or exaggerate.
+   It follows "I hope this note finds you well." so do not greet them again.
+3. conversation_topic: what the conversation would be about, starting with
+   "about", fitting the sentence "We would be truly honoured if you would
+   consider joining [host] for a conversation ___." e.g. "about that journey
+   and what it means for India's space sector".
+4. linkedin_message: a LinkedIn connection note under 280 characters, warm
+   and polite, that says who we are and invites them, using the same real detail."""
 
 WRITER_SCHEMA = {
     "type": "object",
     "properties": {
         "greeting_name": {"type": "string"},
         "personal_line": {"type": "string"},
+        "conversation_topic": {"type": "string"},
         "linkedin_message": {"type": "string"},
     },
-    "required": ["greeting_name", "personal_line", "linkedin_message"],
+    "required": ["greeting_name", "personal_line", "conversation_topic", "linkedin_message"],
     "additionalProperties": False,
 }
 
@@ -119,6 +140,7 @@ def write_personal_parts(db: Database, claude: Claude, person_id: int, facts: di
         return
     db.update_person(person_id, greeting_name=out["greeting_name"].strip(),
                      personal_line=out["personal_line"].strip(),
+                     conversation_topic=out["conversation_topic"].strip(),
                      linkedin_draft=out["linkedin_message"].strip())
 
 

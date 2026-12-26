@@ -62,14 +62,39 @@ STARTER_BRIEFS = [
      "Serving ministers only through official channels", "10", ""],
 ]
 
+# The first invitation. {personal_line} and {conversation_topic} are written
+# for each guest by the AI; everything else comes from the Fact sheet.
+FIRST_EMAIL_BODY = (
+    "Dear {greeting_name},\n\n"
+    "I hope this note finds you well. {personal_line}\n\n"
+    "My name is {sender_name}, and I look after guests for {host_name}'s podcast, {show_name}, "
+    "where we talk about {show_topics}. We would be truly honoured if you would consider "
+    "joining {host_name} for a conversation {conversation_topic}.\n\n"
+    "The conversation would run about {episode_length}. We can record it {recording_mode}, "
+    "whichever is easier for you, at a time that suits your schedule.\n\n"
+    "If you might be open to it, I would be very happy to share more details. And if the "
+    "timing isn't right, I completely understand.\n\n"
+    "With warm regards,\n{signature}\n\n"
+    "P.S. If you'd rather not hear from us again, just reply and let me know, and I won't "
+    "write again.")
+
+REFERRAL_EMAIL_BODY = (
+    "Dear {greeting_name},\n\n"
+    "I hope this note finds you well. {referrer_name} kindly suggested I get in touch with you.\n\n"
+    "My name is {sender_name}, and I look after guests for {host_name}'s podcast, {show_name}, "
+    "where we talk about {show_topics}. We would be truly honoured if you would consider "
+    "joining {host_name} for a conversation about your work.\n\n"
+    "The conversation would run about {episode_length}. We can record it {recording_mode}, "
+    "whichever is easier for you, at a time that suits your schedule.\n\n"
+    "If you might be open to it, I would be very happy to share more details. And if the "
+    "timing isn't right, I completely understand.\n\n"
+    "With warm regards,\n{signature}\n\n"
+    "P.S. If you'd rather not hear from us again, just reply and let me know, and I won't "
+    "write again.")
+
 STARTER_TEMPLATES = [
-    ["first_email", "Invitation to speak on {show_name}",
-     "Dear {greeting_name},\n\n{personal_line}\n\nI'm writing on behalf of {host_name}, host of "
-     "{show_name}, a podcast about {show_topics}. We would be honoured to have you as a guest "
-     "for a conversation of about {episode_length}, recorded {recording_mode}.\n\nWould you be "
-     "open to it? If so, I'd be glad to share more details and find a time that suits you.\n\n"
-     "Warm regards,\n{signature}\n\nIf you'd prefer not to hear from us again, just reply and "
-     "let me know."],
+    ["first_email", "Would you join {host_name} on {show_name}?",
+     FIRST_EMAIL_BODY],
     ["followup_1", "", "Dear {greeting_name},\n\nI wanted to gently follow up on my note below "
      "about joining {host_name} on {show_name}. We would really value your perspective.\n\n"
      "Warm regards,\n{signature}"],
@@ -86,12 +111,8 @@ STARTER_TEMPLATES = [
      "again around {later_date}.\n\nWarm regards,\n{signature}"],
     ["referral_ack", "", "Dear {greeting_name},\n\nThank you for pointing me in the right "
      "direction. I'll reach out to them directly.\n\nWarm regards,\n{signature}"],
-    ["referral_first_email", "Invitation to speak on {show_name}",
-     "Dear {greeting_name},\n\n{referrer_name} kindly suggested I get in touch with you.\n\n"
-     "I'm writing on behalf of {host_name}, host of {show_name}, a podcast about {show_topics}. "
-     "We would be honoured to have you as a guest for a conversation of about "
-     "{episode_length}, recorded {recording_mode}.\n\nWould you be open to it?\n\nWarm regards,"
-     "\n{signature}"],
+    ["referral_first_email", "Would you join {host_name} on {show_name}?",
+     REFERRAL_EMAIL_BODY],
 ]
 
 STARTER_FACTS = [
@@ -101,11 +122,11 @@ STARTER_FACTS = [
     ["channel_link", "FILL IN: YouTube or podcast link"],
     ["audience_size", "FILL IN: e.g. 250,000 YouTube subscribers"],
     ["episode_length", "60 to 90 minutes"],
-    ["recording_mode", "online over video call, or in person in FILL IN city"],
+    ["recording_mode", "over a video call or in person in FILL IN city"],
     ["fee_policy", "FILL IN: e.g. We don't pay guests, but we cover travel for in-person "
                    "recordings"],
     ["sender_name", "FILL IN: your name"],
-    ["signature", "FILL IN: your name\nGuest relations, <show name>\n<phone>"],
+    ["signature", "FILL IN: your name\n<show name> | <phone>"],
     ["other_faq", "FILL IN: anything else guests often ask, e.g. episodes are published within "
                   "3 weeks and guests can review the topic list in advance"],
 ]
