@@ -1,0 +1,371 @@
+"""
+Offline tests for finding and proving people. The web, Claude and the Sheets are stand-ins, but
+the page reading, the checks and the commands are the real ones.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+from types import SimpleNamespace as NS
+
+import pytest
+import requests
+
+from guestfinder import cli
+from guestfinder.ai import AI, AIError, Result, StopRun
+from guestfinder.pages import Page, Reader, may_open, read_html, same_article
+from guestfinder.research import Candidate, Researcher
+from guestfinder.sheet import SHOW_TAB, ShortlistSheet, TopicSheet
+from tests.test_guestfinder import SHEET_ID, FakeSheets
+
+TODAY = date(2026, 12, 27)
+TOPIC = {"topic": "Bomb disposal experts", "covers": "People who defused bombs", "niche": "Defence"}
+FILLER = "The town has a market and a river that people walk along in the evening after work. " * 5
+
+WHO_1 = "Major Arun Desai is a retired Army bomb disposal officer from Pune."
+STORY_1 = "Desai spent nine hours in 1993 digging 12 kg of explosive out of a scooter bomb."
+WHO_2 = "Arun Desai, who led a bomb disposal unit for 21 years, now trains police squads."
+
+
+def article(*sentences, published="2026-05-04", filler=FILLER):
+    return (f'<html><head><title>News</title><meta property="article:published_time" '
+            f'content="{published}T10:00"></head><body><script>var x = 1;</script>'
+            f'<p>{filler}</p><p>{" ".join(sentences)}</p></body></html>')
+
+
+WEB = {
+    "https://paper-one.example/desai": article(WHO_1, STORY_1),
+    "https://www.paper-two.example/a": article(
+        WHO_2, filler="Rain fell on the parade ground while the band waited for the guests. " * 6),
+}
+
+
+class FakeWeb:
+    """Answers like requests.get, from a dict of pages. A number stands for an error code."""
+
+    def __init__(self, pages, robots=()):
+        self.pages, self.robots, self.asked = pages, dict(robots), []
+
+    def __call__(self, url, **_):
+        self.asked.append(url)
+        body = self.robots.get(url, 404) if url.endswith("/robots.txt") else self.pages.get(url, 404)
+        if isinstance(body, Exception):
+            raise body
+        code, body = (body, "") if isinstance(body, int) else (200, body)
+        return Reply(code, body)
+
+
+class Reply:
+    def __init__(self, status_code, text):
+        self.status_code, self.text = status_code, text
+        self.headers = {"Content-Type": "text/html; charset=utf-8"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def iter_content(self, _size):
+        yield self.text.encode()
+
+
+class FakeAI:
+    """Gives the prepared answer for each step, and remembers what it was asked."""
+
+    def __init__(self, found=(), **answers):
+        self.found, self.rupees, self.searches = [Result(u, "News") for u in found], 1.0, 0
+        self.asked, self.queries = [], []
+        self.answers = {"plan": {"searches": ["bomb disposal officers"]},
+                        "read page": lambda prompt: {"people": [
+                            dict(name="Arun Desai", role="bomb disposal officer", story="scooter bomb",
+                                 quote=STORY_1),
+                            dict(name="Made Up", role="hero", story="x", quote="Not on the page at all.")]},
+                        "choose people": {"numbers": [1, 2, 9]},
+                        "write row": dict(who="A retired Army bomb disposal officer.",
+                                          episode="He spent nine hours on a scooter bomb in 1993.",
+                                          real_story=True, fits=True, reason=""),
+                        "verify row": {"unsupported": []},
+                        "profile": dict(angles=[], interviews=[], contact=[], problems=[]),
+                        **{k.replace("_", " "): v for k, v in answers.items()}}
+
+    def ask(self, step, system, prompt, schema, effort="medium"):
+        self.asked.append((step, prompt))
+        answer = self.answers[step]
+        return answer(prompt) if callable(answer) else answer
+
+    def search(self, query):
+        self.queries.append(query)
+        return self.found
+
+
+def evidence(prompt, **changes):
+    """What an honest check would answer, whatever order the pages came in."""
+    def on(text):
+        for number, page in re.findall(r"Page (\d+) (.*?)(?=\n\nPage \d+ |\Z)", prompt, flags=re.S):
+            if text in page:
+                return [dict(page=int(number), quote=text)]
+        return []
+    return {"same_person": [1, 2, 3, 4], "who": on(WHO_1) + on(WHO_2), "story": on(STORY_1),
+            "now": on(WHO_2), "service": on(WHO_2), "problems": [], **changes}
+
+
+def researcher(ai, web=WEB):
+    return Researcher(ai, Reader(get=FakeWeb(web)), {"Audience": "600k"}, say=lambda _: None, today=TODAY)
+
+
+def check(ai, web=WEB):
+    first = next(iter(web))
+    return researcher(ai, web).check(Candidate("Arun Desai", "officer", "bomb", [first]), TOPIC)
+
+
+# --- the checks -----------------------------------------------------------------------------
+def test_a_person_with_two_sources_and_a_story_is_proven():
+    person = check(FakeAI(found=WEB, check_person=evidence))
+    assert person.failed == ""
+    assert [url for _, url in person.proof] == list(WEB) + ["https://paper-one.example/desai"]
+    assert person.check_first == ["The story rests on one site (paper-one.example)."]
+
+
+@pytest.mark.parametrize("changes, reason", [
+    (dict(who=[dict(page=1, quote="Desai is the most decorated officer in India.")]), "no page clearly"),
+    (dict(story=[dict(page=1, quote="He defused 5,000 bombs with his bare hands.")]), "no specific story"),
+    (dict(same_person=[1]), "no second"),
+    (dict(problems=[dict(kind="still_serving", text="He is still serving.", page=1, quote=WHO_1)]),
+     "still serving"),
+])
+def test_claims_that_are_not_on_the_page_do_not_count(changes, reason):
+    person = check(FakeAI(found=WEB, check_person=lambda p: evidence(p, **changes)))
+    assert reason in person.failed and person.proof == []
+
+
+def test_a_reprint_is_not_a_second_source():
+    page = article(WHO_1, STORY_1)
+    web = {"https://one.example/a": page, "https://two.example/b": page}
+    both = [dict(page=n, quote=WHO_1) for n in (1, 2)]
+    assert "no second" in check(FakeAI(found=web, check_person=lambda p: evidence(p, who=both)), web).failed
+
+
+def test_one_page_is_never_enough():
+    web = {"https://one.example/a": WEB["https://paper-one.example/desai"], "https://two.example/b": 403}
+    ai = FakeAI(found=web)
+    assert "only one page" in check(ai, web).failed
+    assert not ai.asked
+
+
+def test_old_pages_and_problems_are_shown_under_check_first():
+    problem = dict(kind="allegation", text="He says he was denied a medal.", page=1, quote=STORY_1)
+    guess = dict(kind="allegation", text="He was sued.", page=1, quote="He was sued by his former unit.")
+    web = {"https://one.example/a": article(WHO_1, STORY_1, published="2019-01-01"),
+           "https://two.example/b": article(WHO_2, published="2019-03-01", filler="Quiet day. " * 40)}
+    person = check(FakeAI(found=web, check_person=lambda p: evidence(p, problems=[problem, guess])), web)
+    assert person.failed == ""
+    assert person.check_first == [
+        "He says he was denied a medal.", "Possible, not confirmed: He was sued.",
+        "The story rests on one site (one.example).",
+        "Confirm what they do now: the newest page about it is from March 2019."]
+
+
+def test_a_row_with_a_wrong_number_is_corrected_or_dropped():
+    good = dict(who="An officer.", episode="Nine hours on a bomb.", real_story=True, fits=True, reason="")
+    bad = dict(good, episode="He removed 15 kg of explosive.")
+    rows = [bad, good]
+    ai = FakeAI(found=WEB, check_person=evidence, write_row=lambda _: rows.pop(0))
+    assert check(ai).episode == good["episode"]
+    assert "The number 15 is not in the quotes" in [p for step, p in ai.asked if step == "write row"][1]
+    assert "15" in check(FakeAI(found=WEB, check_person=evidence, write_row=bad)).failed
+
+
+def test_a_plain_career_is_not_a_story():
+    row = dict(who="An officer.", episode="", real_story=False, fits=True, reason="Only a job title.")
+    assert check(FakeAI(found=WEB, check_person=evidence, write_row=row)).failed == "Only a job title."
+
+
+# --- finding people ---------------------------------------------------------------------------
+def test_people_invented_by_the_ai_never_get_checked():
+    ai = FakeAI(found=WEB, check_person=evidence)
+    people = list(researcher(ai).find_people(TOPIC, want=3, rounds=2, skip=set()))
+    assert [p.name for p in people] == ["Arun Desai"]
+    assert "Made Up" not in str([p for step, p in ai.asked if step == "choose people"])
+
+
+def test_people_already_in_the_sheet_are_skipped():
+    ai = FakeAI(found=WEB, check_person=evidence)
+    assert list(researcher(ai).find_people(TOPIC, want=3, rounds=1, skip={"arundesai"})) == []
+
+
+def test_profile_keeps_only_what_is_printed_on_a_page():
+    site = "https://desai.example/contact"
+    line = "Arun Desai can be reached for talks at office@desai.example during the week."
+    web = {**WEB, site: article(line)}
+    ai = FakeAI(check_person=evidence, profile=lambda p: dict(
+        angles=[dict(text="Trains police squads.", page=2, quote=WHO_2),
+                dict(text="Climbed Everest.", page=2, quote="He climbed Everest twice in winter.")],
+        interviews=[dict(page=1, what="Newspaper interview"), dict(page=99, what="Nothing")],
+        contact=[dict(how="office@desai.example", page=3, quote=line),
+                 dict(how="arun@desai.example", page=3, quote=line),
+                 dict(how="Phone 98765 43210", page=3, quote=line)], problems=[]))
+    ai.found = [Result(u, "News") for u in web] + [
+        Result("https://www.youtube.com/watch?v=1", "Arun Desai on defusing bombs"),
+        Result("https://www.youtube.com/watch?v=2", "Someone else"),
+        Result("https://in.linkedin.com/in/desai", "Arun Desai - Pune")]
+    work = researcher(ai, web)
+    person = work.profile(work.check(Candidate("Arun Desai", "officer", "bomb", [next(iter(web))]), TOPIC))
+    assert person.angles == ["Trains police squads."]
+    assert person.interviews == ["Newspaper interview: https://paper-one.example/desai",
+                                 "Video, not watched: Arun Desai on defusing bombs: "
+                                 "https://www.youtube.com/watch?v=1"]
+    assert person.contact[0] == f"office@desai.example: {site}" and len(person.contact) == 2
+    assert not any("youtube" in u or "linkedin" in u for u in work.reader._get.asked)
+
+
+# --- opening pages ----------------------------------------------------------------------------
+def test_sites_that_say_no_are_left_alone():
+    web = FakeWeb({"https://a.example/x": article("Hello"), "https://b.example/x": 403,
+                   "https://c.example/x": requests.ConnectionError(), "https://d.example/x": article("Hi"),
+                   "https://e.example/x": "<html></html>"},
+                  robots={"https://a.example/robots.txt": "User-agent: *\nDisallow: /",
+                          "https://d.example/robots.txt": "User-agent: *\nDisallow: /private"})
+    reader = Reader(get=web)
+    opened = [bool(reader.open(f"https://{s}.example/x")) for s in "abcde"]
+    assert opened == [False, False, False, True, False]
+    assert "https://a.example/x" not in web.asked
+    assert reader.opened == 1 and sum(reader.failed.values()) == 4
+    assert not may_open("https://in.linkedin.com/in/x") and may_open("https://netflix.com/")
+
+
+def test_reading_a_page():
+    page = read_html("https://x.example", '<title>A &amp; B</title><nav>Menu</nav><p>He said: <b>“Go”</b>, '
+                     'and 2,000 people left the town.</p><script>{"datePublished": "2024-02-03T01:00"}</script>')
+    assert page.title == "A & B" and "Menu" not in page.text and page.published == date(2024, 2, 3)
+    assert page.has('He said: "Go", and 2,000 people left')
+    assert not page.has("He said: Go, and 3,000 people left") and not page.has("town")
+    script_only = read_html("https://x.example", '<p>Loading</p><script>{"articleBody": '
+                            '"The \\"real\\" article text is here."}</script>')
+    assert script_only.text == 'The "real" article text is here.'
+
+
+@pytest.mark.parametrize("name, text, found", [
+    ("Dr. Prahlada Rama Rao", "Prahlada Ramarao led the missile project.", True),
+    ("Lt Col Rama", "The Ramayana is an epic.", False),
+    ("Arun K. Desai", "We met Arun Desai.", True),
+    ("Arun Desai", "Arundesai is a village.", False),
+])
+def test_names_are_found_despite_spelling(name, text, found):
+    assert bool(Page("u", "", text, None).about(name)) == found
+
+
+def test_same_article():
+    a = "The officer spent nine hours in the rain taking the bomb apart piece by piece."
+    assert same_article(a, "PTI: " + a) and not same_article(a, WHO_2 + STORY_1)
+
+
+# --- Claude -----------------------------------------------------------------------------------
+def claude(*replies, limit=100):
+    replies, calls = list(replies), []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        return replies.pop(0)
+    return AI("key", "m", 0.1, 0.5, limit, client=NS(messages=NS(create=create))), calls
+
+
+def reply(content, stop="end_turn", searches=1):
+    return NS(stop_reason=stop, content=content, usage=NS(
+        input_tokens=10_000, output_tokens=100, server_tool_use=NS(web_search_requests=searches)))
+
+
+def test_search_reads_results_resumes_a_pause_and_adds_up_the_cost():
+    hits = NS(type="web_search_tool_result", content=[NS(url="https://a.example", title="A")])
+    ai, calls = claude(reply([NS(type="server_tool_use")], "pause_turn", 0), reply([hits, NS(type="text")]))
+    assert ai.search("q") == [Result("https://a.example", "A")]
+    assert calls[1]["messages"][1]["role"] == "assistant"
+    assert ai.searches == 1 and ai.dollars == pytest.approx(0.01 + 2 * (0.001 + 0.00005))
+
+
+def test_failed_searches_and_the_spending_limit():
+    failed = NS(type="web_search_tool_result", content=NS(error_code="unavailable"))
+    ai, _ = claude(reply([failed]), limit=0.5)
+    with pytest.raises(AIError):
+        ai.search("q")
+    with pytest.raises(StopRun, match="limit"):  # the first search already cost about a rupee
+        ai.search("q")
+
+
+# --- the commands -------------------------------------------------------------------------------
+@pytest.fixture
+def program(tmp_path, monkeypatch):
+    """The real commands, with stand-ins for the web, Claude and both Sheets."""
+    finder = FakeSheets(show=[["Audience", "600k"]],
+                        Defence=[["FALSE", "Bomb disposal experts", "People who defused bombs"]])
+    shortlist = FakeSheets()
+    ai = FakeAI(found=WEB, check_person=evidence)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(cli, "get_credentials", lambda settings: None)
+    monkeypatch.setattr(cli, "TopicSheet", lambda creds, sid="": TopicSheet(creds, sid, api=finder))
+    monkeypatch.setattr(cli, "ShortlistSheet", lambda creds, sid="": ShortlistSheet(creds, sid, api=shortlist))
+    monkeypatch.setattr(cli, "AI", lambda *a: ai)
+    monkeypatch.setattr(cli, "Reader", lambda: Reader(get=FakeWeb(WEB)))
+    assert cli.main(["connect", SHEET_ID]) == 0
+    return NS(finder=finder.tabs, shortlist=shortlist, ai=ai)
+
+
+def test_report_then_ticks_then_deeper(program, capsys):
+    assert cli.main(["check"]) == 0
+    assert cli.main(["deeper"]) == 0 and "Nothing ticked yet" in capsys.readouterr().out
+    assert cli.main(["report", "defence"]) == 0
+    people = program.finder["Defence people"]
+    assert [row[1] for row in people[1:]] == ["Arun Desai"]
+    assert people[1][0] is False and STORY_1 in people[1][6]
+    assert "topics" not in [step for step, _ in program.ai.asked]  # the tab already had topics
+
+    asked = len(program.ai.asked)
+    assert cli.main(["report", "defence"]) == 0  # nothing left to do, so nothing is spent
+    assert len(program.ai.asked) == asked
+
+    people[1][0] = program.finder["Defence"][1][0] = True  # you tick the person and the topic
+    before = json.dumps(program.finder)
+    assert cli.main(["picked"]) == 0 and "Person: Arun Desai" in capsys.readouterr().out
+    assert cli.main(["deeper"]) == 0
+    assert json.dumps(program.finder) == before  # the deeper search only writes to its own Sheet
+    rows = program.shortlist.tabs["Bomb disposal experts"]
+    assert [row[1] for row in rows] == ["Person", "Arun Desai"]
+    assert SHOW_TAB not in program.shortlist.tabs
+
+    plan = [p for step, p in program.ai.asked if step == "plan"][-1]
+    assert "Find more like them:\n- Arun Desai" in plan
+    asked = len(program.ai.asked)
+    assert cli.main(["deeper"]) == 0 and len(program.ai.asked) == asked
+    assert [row[1] for row in program.shortlist.tabs["Bomb disposal experts"]] == ["Person", "Arun Desai"]
+
+
+def test_report_can_be_limited_to_named_topics(program):
+    assert cli.main(["report", "defence", "--only", "bomb disposal", "--only", "ISRO founders"]) == 0
+    assert [row[1] for row in program.finder["Defence"][1:]] == ["Bomb disposal experts", "ISRO founders"]
+
+
+def test_a_stopped_run_keeps_what_it_found_and_goes_on_later(program, capsys):
+    def broke(_prompt):
+        raise StopRun("Reached the spending limit")
+    program.finder["Defence"].append(["FALSE", "Second topic", "c"])
+    plan = program.ai.answers["plan"]
+    program.ai.answers["plan"] = lambda prompt: broke(prompt) if "Topic: Second" in prompt else plan
+    assert cli.main(["report", "defence", "--people", "1"]) == 1
+    captured = capsys.readouterr()
+    assert "spending limit" in captured.err and "1 proven people added" in captured.out
+    assert len(program.finder["Defence people"]) == 2
+
+    program.ai.answers["plan"], program.ai.asked = plan, []
+    assert cli.main(["report", "defence"]) == 0
+    assert all("Topic: Second topic" in p for step, p in program.ai.asked if step == "plan")
+
+
+def test_people_who_fail_go_to_their_own_tab(program):
+    program.ai.answers["check person"] = lambda p: evidence(p, story=[])
+    assert cli.main(["report", "defence"]) == 0
+    assert "Defence people" not in program.finder
+    row = program.finder["Not proven yet"][1]
+    assert row[0] == "Arun Desai" and "no specific story" in row[3] and "paper-one" in row[4]
