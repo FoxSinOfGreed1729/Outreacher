@@ -168,19 +168,52 @@ def to_check(p) -> str:
     return "\n".join(f"- {x}" for x in loads(p["to_check_json"]))
 
 
+# How much the verification adds to or takes from the fit score when ranking
+# the shortlist. A strong fit we could confirm beats an equal fit we could not.
+VERIFICATION_BONUS = {"confirmed": 5, "partly": 0, "unconfirmed": -10}
+
+
+def strength(p) -> int:
+    """Rank used for the shortlist: fit score adjusted for how well it was verified."""
+    return (p["fit_score"] or 0) + VERIFICATION_BONUS.get(p["verification"] or "", 0)
+
+
 def shortlist(db: Database, settings: Settings) -> None:
-    """Mark the top vetted people of each niche as shortlisted."""
+    """
+    Put the strongest vetted people of each niche into the Candidates tab, up
+    to ``shortlist_size`` per niche (people already shortlisted, approved or
+    contacted count towards it, and are never removed). Only people with a fit
+    score of at least ``min_fit_score`` qualify, so a niche can end up with
+    fewer: a short strong list is better than a padded one. At most one person
+    per organisation is chosen; the others stay in the All found tab.
+    """
     for camp in db.all("SELECT id FROM campaigns"):
-        already = db.one("SELECT COUNT(*) AS n FROM people WHERE campaign_id = ? AND stage != 'found' "
-                         "AND stage != 'vetted' AND stage != 'rejected'", (camp["id"],))["n"]
-        room = max(0, settings.shortlist_size - already)
+        taken = db.all("SELECT organisation FROM people WHERE campaign_id = ? AND stage NOT IN "
+                       "('found', 'vetted', 'rejected')", (camp["id"],))
+        room = max(0, settings.shortlist_size - len(taken))
         if room == 0:
             continue
-        top = db.all("SELECT id FROM people WHERE campaign_id = ? AND stage = 'vetted' AND fit_score >= ? "
-                     "ORDER BY fit_score DESC, appearance_count DESC LIMIT ?",
-                     (camp["id"], settings.min_fit_score, room))
-        for row in top:
-            db.update_person(row["id"], stage="shortlisted")
+        orgs = {_org_key(r["organisation"]) for r in taken} - {""}
+        pool = db.all("SELECT * FROM people WHERE campaign_id = ? AND stage = 'vetted' AND fit_score >= ?",
+                      (camp["id"], settings.min_fit_score))
+        pool.sort(key=lambda p: (strength(p), p["appearance_count"] or 0), reverse=True)
+        for p in pool:
+            if room == 0:
+                break
+            org = _org_key(p["organisation"])
+            if org and org in orgs:
+                continue  # someone from this organisation is already on the list
+            db.update_person(p["id"], stage="shortlisted")
+            orgs.add(org)
+            room -= 1
+
+
+def _org_key(name) -> str:
+    """Organisation name reduced for comparison ("Skyroot Aerospace Pvt. Ltd." -> "skyroot aerospace")."""
+    import re
+    text = re.sub(r"\(.*?\)", " ", (name or "").lower())
+    text = re.sub(r"\b(pvt|private|ltd|limited|inc|llp|technologies|technology|tech)\b\.?", " ", text)
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", text).split())
 
 
 def push_candidates(db: Database, sheet: Sheet, facts: dict, templates: dict) -> None:

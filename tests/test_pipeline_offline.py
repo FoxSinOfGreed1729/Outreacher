@@ -706,3 +706,32 @@ def test_refresh_never_uses_ai(settings, db):
     pipe.sync(use_ai=False)
     preview = Sheet.written[0][9]
     assert "My name is Fox" in preview and "A line." in preview
+
+
+def test_shortlist_keeps_five_strongest_one_per_company(settings, db):
+    from outreach.sync import shortlist
+
+    cid = db.upsert_campaign("Corporate", {"Niche": "Corporate"})
+    people = [  # name, organisation, fit, verification
+        ("Naga Bharath Daka", "Skyroot Aerospace", 88, "confirmed"),
+        ("Pawan Kumar Chandana", "Skyroot Aerospace Pvt. Ltd.", 85, "unconfirmed"),
+        ("Suyash Singh", "GalaxEye", 80, "confirmed"),
+        ("Srinath Ravichandran", "AgniKul Cosmos", 80, "partly"),
+        ("Rahul Rawat", "Digantara", 80, "unconfirmed"),
+        ("Awais Ahmed", "Pixxel", 78, "partly"),
+        ("Nand Kishore Chaudhary", "Jaipur Rugs", 78, "confirmed"),
+        ("Saahil Goel", "Shiprocket", 77, "partly"),
+        ("Low Score", "Somewhere", 70, "confirmed"),
+    ]
+    for name, org, fit, ver in people:
+        _save_found(db, cid, {"name": name, "role": "CEO", "organisation": org}, [])
+        pid = db.one("SELECT id FROM people WHERE name = ?", (name,))["id"]
+        db.update_person(pid, stage="vetted", fit_score=fit, verification=ver)
+    settings.shortlist_size, settings.min_fit_score = 5, 75
+    shortlist(db, settings)
+    chosen = [r["name"] for r in db.all("SELECT name FROM people WHERE stage = 'shortlisted' ORDER BY id")]
+    assert chosen == ["Naga Bharath Daka", "Suyash Singh", "Srinath Ravichandran", "Awais Ahmed",
+                      "Nand Kishore Chaudhary"]
+    # A second run adds nobody: the niche is full, and nobody is removed.
+    shortlist(db, settings)
+    assert db.one("SELECT COUNT(*) AS n FROM people WHERE stage = 'shortlisted'")["n"] == 5

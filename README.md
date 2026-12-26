@@ -199,7 +199,7 @@ outreach find --all                 # or every niche in the Briefs tab (about 1 
 
 `outreach find` never sends email. It searches Google, vets each person by reading their public pages, and ends with a summary per niche.
 
-- **Candidates tab:** the shortlist, meaning people scoring at least `min_fit_score`.
+- **Candidates tab:** the shortlist: at most `shortlist_size` (5) of the strongest people per niche, all scoring at least `min_fit_score` (75). Strength is the fit score, plus 5 if the vetter confirmed who they are, or minus 10 if it couldn't confirm anything. Only one person per company is picked. A niche can get fewer than 5, because a short strong list beats a padded one. People already in Candidates are never removed.
 - **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, how well it was verified, the vetter's reason, what to check, their LinkedIn and website, and how many pages it managed to open. Tick **Add to shortlist** to move anyone into Candidates. The AI's score is only advice.
 
 The fit score and the verification are separate on purpose. A great founder with little online presence keeps a high score; the **Verified** column then says "Not confirmed" and **To check** lists what to look up (for example "Confirm she is still CEO", or "Check whether the product is original technology or a wrapper"). If our search found no LinkedIn, the LinkedIn cell says "Not found by search: please check". That is a gap in our search, not a mark against the person.

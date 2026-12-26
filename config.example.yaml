@@ -17,8 +17,8 @@ followup_days: [4, 9]      # follow-ups this many days after the first email
 
 # Finding people
 queries_per_niche: 15      # Google searches per niche
-shortlist_size: 15         # people per niche shown in the Sheet for approval
-min_fit_score: 60          # lower scores never reach the Sheet
+shortlist_size: 5          # at most this many strong people per niche in Candidates
+min_fit_score: 75          # lower scores stay in All found only
 max_pages_per_person: 3    # pages the AI may open while vetting one person
 
 # Replies

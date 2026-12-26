@@ -40,8 +40,8 @@ class Settings:
 
     # --- Finding people ----------------------------------------------------
     queries_per_niche: int = 15  # Google searches the Finder runs per niche
-    shortlist_size: int = 15  # top people per niche written to the Sheet
-    min_fit_score: int = 60  # people below this never reach the Sheet
+    shortlist_size: int = 5  # strongest people per niche written to the Candidates tab
+    min_fit_score: int = 75  # people below this never reach Candidates (All found shows everyone)
     max_pages_per_person: int = 3  # pages Claude may open per person
 
     # --- Sending -------------------------------------------------------------
