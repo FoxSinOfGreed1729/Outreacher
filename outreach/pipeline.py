@@ -154,11 +154,13 @@ class Pipeline:
         edits = pull_reviews(self.db, self.sheet, facts, templates)
         if edits:
             log.info("%d edited email(s) read from the Sheet; your versions will be sent", edits)
-        # Also rewrites lines made in the older, more template-like style
-        # (no conversation topic yet), as long as the email is unsent and unedited.
+        # Also rewrites lines made in the older, more template-like style (no
+        # conversation topic yet) for people you have ticked Approve, as long as
+        # the email is unsent and you have not edited it. Unticked people keep
+        # theirs until you tick them.
         for p in self.db.people("stage IN ('shortlisted', 'approved') AND "
                                 "((personal_line IS NULL OR personal_line = '') OR "
-                                "(conversation_topic IS NULL AND gmail_thread_id IS NULL "
+                                "(stage = 'approved' AND conversation_topic IS NULL AND gmail_thread_id IS NULL "
                                 "AND (custom_body IS NULL OR custom_body = '') AND referred_by IS NULL))"):
             log.info("Writing the custom line for %s", p["name"])
             write_personal_parts(self.db, self.claude, p["id"], facts)
