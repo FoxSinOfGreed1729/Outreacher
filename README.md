@@ -244,7 +244,7 @@ Useful commands while it runs, in a second terminal:
 
 ```bash
 outreach status              # how many emailed, replied, said yes; spend so far
-outreach find --niche "Indian history" --replan   # redo one niche with fresh searches
+outreach find --niche HIST --replan   # redo one niche with fresh searches
 ```
 
 The **Activity** tab of the Sheet lists every reply and what the program did about it.
