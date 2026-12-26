@@ -620,3 +620,16 @@ def test_warm_template_fills_every_field(db):
     assert "{" not in body and "Dear Mr. Daka," in body
     assert "a conversation about that journey and what it means for India's space sector." in body
     assert body.rstrip().endswith("I won't write again.")
+
+
+def test_niches_are_picked_by_code_or_name():
+    from outreach.sheet import pick_briefs
+
+    briefs = [{"Niche": "Corporate", "Code": "CORP"},
+              {"Niche": "Defense, Space, Strategic tech and National Security", "Code": "DEF"},
+              {"Niche": "Sports", "Code": ""}]
+    assert [b["Code"] for b in pick_briefs(briefs, "corp")] == ["CORP"]
+    assert [b["Code"] for b in pick_briefs(briefs, "CORP, def")] == ["CORP", "DEF"]
+    assert pick_briefs(briefs, "sports")[0]["Niche"] == "Sports"  # full name still works
+    with pytest.raises(RuntimeError, match="Known niches: CORP"):
+        pick_briefs(briefs, "XYZ")

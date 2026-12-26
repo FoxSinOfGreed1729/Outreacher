@@ -191,7 +191,9 @@ The pilot runs in four stages. You check the work after stage 2 and before anyth
 
 ```bash
 source .venv/bin/activate    # or your own venv name
-outreach find --niche "Corporate"   # one niche
+outreach niches                     # list niches and their short codes
+outreach find --niche CORP          # one niche, by the Code column in the Briefs tab
+outreach find --niche CORP,DEF      # several niches
 outreach find --all                 # or every niche in the Briefs tab (about 1 hour)
 ```
 

@@ -4,8 +4,10 @@ The `outreach` command.
     outreach login                  sign in to Google (once a week)
     outreach init-sheet             create the Google Sheet with starter content
     outreach find --all             find and vet people for every niche
-    outreach find --niche "Indian history"
-    outreach find --niche "Corporate" --revet   vet the same people again
+    outreach niches                 list the niches and their short codes
+    outreach find --niche CORP      one niche, by its code from the Briefs tab
+    outreach find --niche CORP,DEF  several niches
+    outreach find --niche CORP --revet   vet the same people again
     outreach sync                   read your approvals, refresh the Sheet
     outreach test --to you@x.com    send one test invitation to yourself
     outreach check                  check replies and send one due email, once
@@ -39,11 +41,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("init-sheet", help="create the Google Sheet with starter content")
     f = sub.add_parser("find", help="find and vet people")
     group = f.add_mutually_exclusive_group(required=True)
-    group.add_argument("--niche", help="one niche, exactly as written in the Briefs tab")
+    group.add_argument("--niche", help="a niche's Code from the Briefs tab (or its full name); "
+                                          "several with commas, e.g. CORP,DEF")
     group.add_argument("--all", action="store_true", help="every niche in the Briefs tab")
     f.add_argument("--replan", action="store_true", help="redo the searches for the niche")
     f.add_argument("--revet", action="store_true",
                    help="vet again everyone already vetted (not approved or contacted)")
+    sub.add_parser("niches", help="list the niches in the Briefs tab and their codes")
     sub.add_parser("sync", help="read approvals and refresh the Sheet")
     t = sub.add_parser("test", help="send one test invitation to yourself")
     t.add_argument("--to", required=True, help="an address of yours to receive the test")
@@ -75,6 +79,8 @@ def main(argv: list[str] | None = None) -> int:
             print("Its ID was saved in config.yaml. Fill in the Fact sheet tab next.")
         elif args.command == "find":
             Pipeline(settings).find(niche=args.niche, replan=args.replan, revet=args.revet)
+        elif args.command == "niches":
+            print(Pipeline(settings).niches())
         elif args.command == "sync":
             Pipeline(settings).sync()
         elif args.command == "test":

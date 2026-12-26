@@ -73,11 +73,7 @@ class Pipeline:
         Never sends email. ``replan`` redoes the searches; ``revet`` vets again
         everyone already vetted in the niche (for example after a fix).
         """
-        briefs = self.sheet.briefs()
-        if niche:
-            briefs = [b for b in briefs if b["Niche"].strip().lower() == niche.strip().lower()]
-            if not briefs:
-                raise RuntimeError(f"No row named '{niche}' in the Briefs tab")
+        briefs = self.sheet.niche_briefs(niche) if niche else self.sheet.briefs()
 
         for brief in briefs:
             name = brief["Niche"].strip()
@@ -133,6 +129,11 @@ class Pipeline:
                      counts.get("shortlisted", 0), below, self.s.min_fit_score, counts.get("rejected", 0))
         log.info("Shortlist is in the Candidates tab; everyone found, with scores and reasons, "
                  "is in the All found tab. No emails were sent.")
+
+    def niches(self) -> str:
+        """List the niches in the Briefs tab with their codes."""
+        lines = [f"{(b.get('Code') or '-'):<8} {b['Niche'].strip()}" for b in self.sheet.briefs()]
+        return "Code     Niche\n" + "\n".join(lines)
 
     # --- step 2: your approvals and the email previews --------------------
     def sync(self) -> None:

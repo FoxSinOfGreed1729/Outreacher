@@ -26,7 +26,8 @@ from googleapiclient.discovery import build
 from .config import Settings
 from .google_auth import get_credentials
 
-BRIEF_HEADERS = ["Niche", "Ideal guest", "Must have", "Exclude", "Guests wanted", "Notes"]
+# "Code" is a short name for the niche, used as: outreach find --niche CODE
+BRIEF_HEADERS = ["Niche", "Ideal guest", "Must have", "Exclude", "Guests wanted", "Notes", "Code"]
 TEMPLATE_HEADERS = ["Key", "Subject", "Body"]
 FACT_HEADERS = ["Field", "Value"]
 REASON_HEADER = "Your reason (approve or not)"
@@ -48,18 +49,18 @@ ACTIVITY_HEADERS = ["When (UTC)", "Name", "Niche", "Reply type", "Confidence", "
 STARTER_BRIEFS = [
     ["Politics", "Indian politicians, party spokespeople and political analysts who explain "
      "policy clearly to a general audience", "Active public presence in the last 2 years",
-     "No one under active investigation; no anonymous accounts", "10", ""],
+     "No one under active investigation; no anonymous accounts", "10", "", "POL"],
     ["Geopolitics", "Retired Indian diplomats, think-tank fellows and strategic affairs writers",
-     "Writes or speaks publicly on India's foreign policy", "No foreign nationals", "10", ""],
+     "Writes or speaks publicly on India's foreign policy", "No foreign nationals", "10", "", "GEO"],
     ["Indian history", "Historians, archaeologists, authors and history educators focused on "
      "India", "Published book, papers, or a history channel or podcast",
-     "No pseudo-history or conspiracy content", "10", ""],
+     "No pseudo-history or conspiracy content", "10", "", "HIST"],
     ["DRDO and Indian defence", "Retired DRDO scientists, retired armed forces officers and "
      "defence analysts", "Has spoken or written publicly about Indian defence or technology",
-     "No serving officers or serving scientists on active duty", "10", ""],
+     "No serving officers or serving scientists on active duty", "10", "", "DEF"],
     ["Public servants", "Retired IAS, IPS and IFS officers, and public servants known for "
      "public speaking or books", "Public talks, books or interviews about their service",
-     "Serving ministers only through official channels", "10", ""],
+     "Serving ministers only through official channels", "10", "", "GOV"],
 ]
 
 # The first invitation. {personal_line} and {conversation_topic} are written
@@ -158,6 +159,14 @@ class Sheet:
         return self.sheet_id
 
     # --- reading your instructions ---------------------------------------
+    def niche_briefs(self, keys: str) -> list[dict]:
+        """
+        The Briefs rows for one or more niches, given by their Code (e.g. "CORP")
+        or full Niche name, case ignored. Several can be given with commas:
+        "CORP,DEF".
+        """
+        return pick_briefs(self.briefs(), keys)
+
     def briefs(self) -> list[dict]:
         """Read the Briefs tab: one dict per niche."""
         rows = self._read("Briefs")
@@ -255,6 +264,20 @@ class Sheet:
                       "startColumnIndex": col, "endColumnIndex": col + 1},
             "rule": {"condition": {"type": "BOOLEAN"}, "showCustomUi": True}}}
         self.api.batchUpdate(spreadsheetId=self.sheet_id, body={"requests": [clear, rule]}).execute()
+
+
+def pick_briefs(briefs: list[dict], keys: str) -> list[dict]:
+    """Choose Briefs rows by Code or full Niche name (case ignored, comma-separated)."""
+    norm = lambda t: " ".join(str(t or "").split()).lower()
+    chosen = []
+    for key in (k for k in keys.split(",") if k.strip()):
+        match = [b for b in briefs if norm(key) in (norm(b.get("Code")), norm(b.get("Niche")))]
+        if not match:
+            known = ", ".join(f"{b.get('Code') or '-'} ({b['Niche'].strip()})" for b in briefs)
+            raise RuntimeError(f"No niche with the code or name '{key.strip()}' in the Briefs tab. "
+                               f"Known niches: {known}")
+        chosen += [b for b in match if b not in chosen]
+    return chosen
 
 
 def _as_dicts(rows: list[list[str]]) -> list[dict]:
