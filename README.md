@@ -224,6 +224,7 @@ Then run:
 
 ```bash
 outreach sync                # saves your ticks, reasons and edited emails; refreshes the Sheet
+outreach refresh             # same, but never uses AI: only fills your latest Fact sheet and template into the previews
 ```
 
 Edit an email **before** you tick Approve, then run `outreach sync`. That way the edited version is the one that goes out. Nobody gets a first email without your Approve tick, including people suggested through a referral.

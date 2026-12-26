@@ -672,3 +672,37 @@ def test_template_change_is_not_mistaken_for_your_edit(db):
     assert pull_reviews(db, _ReviewSheet([{"ID": str(pid), PREVIEW_HEADER: edited}]),
                         FACTS, new_templates) == 1
     assert "A line I wrote myself." in db.person(pid)["custom_body"]
+
+
+def test_refresh_never_uses_ai(settings, db):
+    """`outreach refresh` rebuilds previews from the Fact sheet without any AI or search call."""
+    from outreach.pipeline import Pipeline
+    from outreach.sheet import PREVIEW_HEADER, STARTER_TEMPLATES
+
+    class Sheet:
+        written = None
+
+        def shortlist_ticks(self): return {}
+        def approvals(self): return {}
+        def facts(self): return dict(FACTS, sender_name="Fox", signature="Fox")
+        def templates(self): return {k: {"Key": k, "Subject": a, "Body": b} for k, a, b in STARTER_TEMPLATES}
+        def candidate_rows(self): return []
+        def write_candidates(self, rows): Sheet.written = rows
+        def write_activity(self, rows): pass
+        def write_all_found(self, rows): pass
+
+    pid = _one_person(db, "Bharath Daka")
+    db.update_person(pid, stage="approved", greeting_name="Mr. Daka", personal_line="A line.")
+    pipe = Pipeline.__new__(Pipeline)
+    pipe.s, pipe.db = settings, db
+    pipe._claude = pipe._gemini = pipe._gmail = None
+    pipe._sheet = Sheet()
+
+    class Boom:
+        def __getattr__(self, name):
+            raise AssertionError("AI was called")
+    pipe._claude = pipe._gemini = Boom()  # any use of AI or search fails the test
+
+    pipe.sync(use_ai=False)
+    preview = Sheet.written[0][9]
+    assert "My name is Fox" in preview and "A line." in preview

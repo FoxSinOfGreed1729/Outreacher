@@ -136,11 +136,31 @@ class Pipeline:
         return "Code     Niche\n" + "\n".join(lines)
 
     # --- step 2: your approvals and the email previews --------------------
-    def sync(self) -> None:
-        """Read your ticks, write the custom email lines, and refresh the Sheet."""
+    def sync(self, use_ai: bool = True) -> None:
+        """
+        Read your ticks, write the custom email lines, and refresh the Sheet.
+        With ``use_ai=False`` (`outreach refresh`) no AI or search is called at
+        all: it only saves your ticks, reasons and edits, and rebuilds the email
+        previews from the current Fact sheet and Templates tab, reusing the
+        lines the AI already wrote.
+        """
         changed = pull_approvals(self.db, self.sheet)
         if changed:
             log.info("%d approval change(s) read from the Sheet", changed)
+        if not use_ai:
+            facts = self.sheet.facts()
+            templates = self.sheet.templates()
+            edits = pull_reviews(self.db, self.sheet, facts, templates)
+            if edits:
+                log.info("%d edited email(s) read from the Sheet; your versions will be sent", edits)
+            waiting = self.db.people("stage IN ('shortlisted', 'approved') AND "
+                                     "(personal_line IS NULL OR personal_line = '')")
+            if waiting:
+                log.info("%d person(s) have no custom line yet, so no preview; run `outreach sync` "
+                         "to have the AI write them", len(waiting))
+            self._push_all(facts, templates)
+            log.info("Sheet refreshed without using AI.")
+            return
         # Contact lookup for anyone shortlisted without a confirmed email, such as
         # people you added from the All found tab. Each person is searched once.
         for p in self.db.people("stage = 'shortlisted' AND email_verified = 0"):
@@ -165,6 +185,10 @@ class Pipeline:
                                 "AND (custom_body IS NULL OR custom_body = '') AND referred_by IS NULL))"):
             log.info("Writing the custom line for %s", p["name"])
             write_personal_parts(self.db, self.claude, p["id"], facts)
+        self._push_all(facts, templates)
+
+    def _push_all(self, facts: dict, templates: dict) -> None:
+        """Rewrite the Candidates, Activity and All found tabs from the database."""
         push_candidates(self.db, self.sheet, facts, templates)
         push_activity(self.db, self.sheet)
         push_all_found(self.db, self.sheet)

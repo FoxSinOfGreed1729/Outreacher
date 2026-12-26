@@ -5,6 +5,7 @@ The `outreach` command.
     outreach init-sheet             create the Google Sheet with starter content
     outreach find --all             find and vet people for every niche
     outreach niches                 list the niches and their short codes
+    outreach refresh                rebuild email previews from the Fact sheet, no AI used
     outreach find --niche CORP      one niche, by its code from the Briefs tab
     outreach find --niche CORP,DEF  several niches
     outreach find --niche CORP --revet   vet the same people again
@@ -49,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="vet again everyone already vetted (not approved or contacted)")
     sub.add_parser("niches", help="list the niches in the Briefs tab and their codes")
     sub.add_parser("sync", help="read approvals and refresh the Sheet")
+    sub.add_parser("refresh", help="like sync, but never uses AI: only rebuilds the email "
+                                   "previews from the Fact sheet and templates")
     t = sub.add_parser("test", help="send one test invitation to yourself")
     t.add_argument("--to", required=True, help="an address of yours to receive the test")
     sub.add_parser("check", help="check replies and send one due email, once")
@@ -83,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
             print(Pipeline(settings).niches())
         elif args.command == "sync":
             Pipeline(settings).sync()
+        elif args.command == "refresh":
+            Pipeline(settings).sync(use_ai=False)
         elif args.command == "test":
             Pipeline(settings).send_test(args.to)
             print(f"Test invitation sent to {args.to}. Reply to it, then run: outreach check")
