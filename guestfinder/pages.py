@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import re
 import threading
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date
@@ -53,9 +54,11 @@ class Page:
         wanted = _letters(quote)
         return len(wanted) >= 20 and wanted in _letters(self.text)
 
-    def about(self, name: str, width: int = 700, limit: int = 6000) -> str:
+    def about(self, name: str, width: int = 1000, limit: int = 12_000) -> str:
         """The parts of the page around this person's name. Empty if the name isn't there."""
         spots = _name_spots(name, self.text)
+        if spots and len(self.text) <= limit:
+            return self.text  # short enough to read whole, where "he" and "she" matter too
         pieces: list[list[int]] = []
         for spot in spots:
             start, end = max(0, spot - width), spot + width
@@ -69,9 +72,9 @@ class Page:
 class Reader:
     """Opens pages, remembers them for the run, and counts what could not be opened."""
 
-    def __init__(self, get=requests.get):
-        """Tests pass a stand-in as ``get``."""
-        self._get = get
+    def __init__(self, get=requests.get, pause=time.sleep):
+        """Tests pass stand-ins for ``get`` and ``pause``."""
+        self._get, self._pause = get, pause
         self._pages: dict[str, Page | None] = {}
         self._robots: dict[str, RobotFileParser | None] = {}
         self._lock = threading.Lock()
@@ -99,21 +102,33 @@ class Reader:
         if not self._allowed(url):
             return None, "site asks programs to stay out"
         try:
+            body = self._download(url)
+        except requests.RequestException:
+            return None, "no answer"
+        if isinstance(body, str):
+            return None, body
+        named = re.search(rb'charset=["\']?([\w-]+)', body[:4000])
+        page = read_html(url, _decode(body, named.group(1).decode() if named else "utf-8"))
+        return (page, "") if len(page.text) >= 300 else (None, "page was empty")
+
+    def _download(self, url: str) -> bytes | str:
+        """The page's bytes, or what went wrong. Waits and asks once more if the site is busy."""
+        for attempt in range(2):
             with self._get(url, headers=HEADERS, timeout=20, stream=True) as reply:
+                if reply.status_code in (429, 503) and attempt == 0:
+                    wait = reply.headers.get("Retry-After", "")
+                    self._pause(min(int(wait), 20) if wait.isdigit() else 5)
+                    continue
                 if reply.status_code != 200:
-                    return None, f"site refused or page missing ({reply.status_code})"
+                    return f"site refused or page missing ({reply.status_code})"
                 if "html" not in reply.headers.get("Content-Type", "html").lower():
-                    return None, "not a web page"
+                    return "not a web page"
                 body = b""
                 for chunk in reply.iter_content(65536):
                     body += chunk
                     if len(body) > MAX_BYTES:
                         break
-                named = re.search(rb'charset=["\']?([\w-]+)', body[:4000])
-                page = read_html(url, _decode(body, named.group(1).decode() if named else "utf-8"))
-        except requests.RequestException:
-            return None, "no answer"
-        return (page, "") if len(page.text) >= 300 else (None, "page was empty")
+                return body
 
     def _allowed(self, url: str) -> bool:
         """Does the site's robots.txt let programs open this page?"""
@@ -165,7 +180,8 @@ def read_html(url: str, source: str) -> Page:
     """Turn a page's HTML into plain text, with its title and the date it was published."""
     title = re.search(r"<title[^>]*>(.*?)</title>", source, flags=re.S | re.I)
     published = None
-    for pattern in _PUBLISHED:
+    # Wikipedia gives the date an article was first created, which says nothing about its facts.
+    for pattern in () if site_of(url) == "wikipedia.org" else _PUBLISHED:
         match = re.search(pattern, source, flags=re.I)
         if match:
             try:

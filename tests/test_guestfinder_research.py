@@ -236,6 +236,18 @@ def test_sites_that_say_no_are_left_alone():
     assert not may_open("https://in.linkedin.com/in/x") and may_open("https://netflix.com/")
 
 
+def test_a_busy_site_is_asked_once_more():
+    waits, web = [], FakeWeb({"https://a.example/x": 429})
+    assert Reader(get=web, pause=waits.append).open("https://a.example/x") is None
+    assert waits == [5] and web.asked.count("https://a.example/x") == 2
+
+
+def test_a_long_page_is_cut_to_the_parts_about_the_person():
+    far = "Unrelated words about the weather. " * 1000
+    page = Page("u", "", f"{far}{WHO_1} {STORY_1} {far}", None)
+    assert WHO_1 in page.about("Arun Desai") and len(page.about("Arun Desai")) < 3000
+
+
 def test_reading_a_page():
     page = read_html("https://x.example", '<title>A &amp; B</title><nav>Menu</nav><p>He said: <b>“Go”</b>, '
                      'and 2,000 people left the town.</p><script>{"datePublished": "2024-02-03T01:00"}</script>')
@@ -369,3 +381,12 @@ def test_people_who_fail_go_to_their_own_tab(program):
     assert "Defence people" not in program.finder
     row = program.finder["Not proven yet"][1]
     assert row[0] == "Arun Desai" and "no specific story" in row[3] and "paper-one" in row[4]
+
+
+def test_a_topic_whose_searches_fail_is_tried_again_next_time(program, capsys):
+    program.ai.found = []
+    assert cli.main(["report", "defence"]) == 0
+    assert "Left this topic for the next run" in capsys.readouterr().out
+    program.ai.found = [Result(u, "News") for u in WEB]
+    assert cli.main(["report", "defence"]) == 0
+    assert program.finder["Defence people"][1][1] == "Arun Desai"

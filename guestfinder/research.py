@@ -181,7 +181,10 @@ class Researcher:
             self.say(f"  Round {number}: searching")
             searches = self._plan(topic, searched, checked, liked)
             searched += searches
-            results = [r for r in self._search_all(searches) if r.url not in opened]
+            found = self._search_all(searches)
+            if not found and number == 1:
+                raise AIError("none of the searches returned anything")
+            results = [r for r in found if r.url not in opened]
             urls = self._pick_pages(topic, results)
             opened.update(urls)
             candidates = [c for c in self._read_pages(topic, urls) if person_key(c.name) not in seen]

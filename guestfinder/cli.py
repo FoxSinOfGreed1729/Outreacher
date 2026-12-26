@@ -25,7 +25,7 @@ from googleapiclient.errors import HttpError
 from outreach.config import Settings, load_settings
 from outreach.google_auth import LoginNeeded, get_credentials
 
-from .ai import AI, AIError
+from .ai import AI, AIError, StopRun
 from .pages import Reader
 from .research import Candidate, Person, Researcher, person_key
 from .sheet import SheetError, ShortlistSheet, TopicSheet, sheet_id_from
@@ -166,14 +166,19 @@ def _report(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
     try:
         for number, topic in enumerate(waiting, 1):
             print(f"\n[{number} of {len(waiting)}] {topic['topic']}", flush=True)
-            for person in researcher.find_people(topic, args.people, rounds=2, skip=skip):
-                if person.failed:
-                    sheet.add_unproven([_row(person)])
-                else:
-                    sheet.add_people(tab, [_row(person)])
-                    total += 1
-                skip.add(person_key(person.name))
-            state.mark_done("reported", tab, topic["topic"])
+            try:
+                for person in researcher.find_people(topic, args.people, rounds=2, skip=skip):
+                    if person.failed:
+                        sheet.add_unproven([_row(person)])
+                    else:
+                        sheet.add_people(tab, [_row(person)])
+                        total += 1
+                    skip.add(person_key(person.name))
+                state.mark_done("reported", tab, topic["topic"])
+            except StopRun:
+                raise
+            except AIError as exc:
+                print(f"  Left this topic for the next run: {exc}")
             print(f"  Run cost so far: about ₹{ai.rupees:.0f}", flush=True)
     finally:
         _summary(ai, researcher.reader, f"{total} proven people added", sheet.link)
@@ -182,7 +187,8 @@ def _report(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
 
 def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
     """Profile the ticked people and find more people in the ticked topics."""
-    topics, people = sheet.picked(), sheet.people()
+    listed, people = sheet.topics(), sheet.people()
+    topics = [t for t in listed if t["picked"]]
     ticked = [p for p in people if p["picked"]]
     if not topics and not ticked:
         print(f"Nothing ticked yet. Tick topics or people first: {sheet.link}")
@@ -205,7 +211,7 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
             print(f"\nProfile: {row['person']}", flush=True)
             # Checked again from the start, because the facts may be weeks old by now.
             links = [line for line in row["proof"].splitlines() if line.startswith("http")]
-            topic = next((t for t in sheet.topics() if t["topic"] == row["topic"]),
+            topic = next((t for t in listed if t["topic"] == row["topic"]),
                          {"topic": row["topic"], "covers": ""})
             person = researcher.check(Candidate(row["person"], row["who"], row["episode"],
                                                 list(dict.fromkeys(links))), topic)
@@ -224,14 +230,19 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
                    or not state.is_done("deepened", t["niche"], t["topic"])]
         for number, topic in enumerate(waiting, 1):
             print(f"\n[{number} of {len(waiting)}] {topic['topic']}", flush=True)
-            for person in researcher.find_people(topic, args.people, rounds=4, skip=skip, liked=liked):
-                if person.failed:
-                    shortlist.add_unproven([_row(person)])
-                else:
-                    shortlist.add_people(topic["topic"], [_row(researcher.profile(person))])
-                    total += 1
-                skip.add(person_key(person.name))
-            state.mark_done("deepened", topic["niche"], topic["topic"])
+            try:
+                for person in researcher.find_people(topic, args.people, rounds=4, skip=skip, liked=liked):
+                    if person.failed:
+                        shortlist.add_unproven([_row(person)])
+                    else:
+                        shortlist.add_people(topic["topic"], [_row(researcher.profile(person))])
+                        total += 1
+                    skip.add(person_key(person.name))
+                state.mark_done("deepened", topic["niche"], topic["topic"])
+            except StopRun:
+                raise
+            except AIError as exc:
+                print(f"  Left this topic for the next run: {exc}")
             print(f"  Run cost so far: about ₹{ai.rupees:.0f}", flush=True)
     finally:
         _summary(ai, researcher.reader, f"{total} profile(s) added", shortlist.link)
