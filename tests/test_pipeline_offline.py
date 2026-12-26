@@ -633,3 +633,42 @@ def test_niches_are_picked_by_code_or_name():
     assert pick_briefs(briefs, "sports")[0]["Niche"] == "Sports"  # full name still works
     with pytest.raises(RuntimeError, match="Known niches: CORP"):
         pick_briefs(briefs, "XYZ")
+
+
+class _ReviewSheet:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def candidate_rows(self):
+        return self.rows
+
+
+def test_template_change_is_not_mistaken_for_your_edit(db):
+    """An unedited old-style preview must not be saved as your edit, and old mistakes are undone."""
+    from outreach.sheet import PREVIEW_HEADER, STARTER_TEMPLATES
+    from outreach.sync import LEGACY_FIRST_BODY, LEGACY_FIRST_SUBJECT, _remember_preview, pull_reviews
+    from outreach.emailing import preview, render, template_values
+
+    new_templates = {k: {"Key": k, "Subject": a, "Body": b} for k, a, b in STARTER_TEMPLATES}
+    pid = _one_person(db, "Bharath Daka")
+    db.update_person(pid, stage="approved", greeting_name="Mr. Daka", personal_line="Old line.")
+    p = db.person(pid)
+    values = template_values(p, FACTS)
+    old_cell = (f"Subject: {render(LEGACY_FIRST_SUBJECT, values)}\n\n"
+                f"{render(LEGACY_FIRST_BODY, values)}")
+    # What the earlier version did: stored the old preview as if you had edited it.
+    db.update_person(pid, custom_subject=render(LEGACY_FIRST_SUBJECT, values),
+                     custom_body=render(LEGACY_FIRST_BODY, values))
+
+    edits = pull_reviews(db, _ReviewSheet([{"ID": str(pid), PREVIEW_HEADER: old_cell}]), FACTS, new_templates)
+    p = db.person(pid)
+    assert edits == 0 and not p["custom_body"]  # repaired, so the new style can be written
+
+    # From now on, edits are judged against what was last shown.
+    shown = _remember_preview(db, p, preview(p, FACTS, new_templates))
+    assert pull_reviews(db, _ReviewSheet([{"ID": str(pid), PREVIEW_HEADER: shown}]),
+                        FACTS, new_templates) == 0
+    edited = shown.replace("Old line.", "A line I wrote myself.")
+    assert pull_reviews(db, _ReviewSheet([{"ID": str(pid), PREVIEW_HEADER: edited}]),
+                        FACTS, new_templates) == 1
+    assert "A line I wrote myself." in db.person(pid)["custom_body"]

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from .config import Settings
 from .db import Database, loads
-from .emailing import first_email, parse_preview, preview
+from .emailing import first_email, parse_preview, preview, render, template_values
 from .sheet import PREVIEW_HEADER, REASON_HEADER
 from .sheet import Sheet
 
@@ -54,11 +54,30 @@ def pull_approvals(db: Database, sheet: Sheet) -> int:
     return changed
 
 
+# The first-email template used before the warmer version (December 2026).
+# Used only to repair previews that an earlier version mistook for your edits.
+LEGACY_FIRST_SUBJECT = "Invitation to speak on {show_name}"
+LEGACY_FIRST_BODY = (
+    "Dear {greeting_name},\n\n{personal_line}\n\nI'm writing on behalf of {host_name}, host of "
+    "{show_name}, a podcast about {show_topics}. We would be honoured to have you as a guest "
+    "for a conversation of about {episode_length}, recorded {recording_mode}.\n\nWould you be "
+    "open to it? If so, I'd be glad to share more details and find a time that suits you.\n\n"
+    "Warm regards,\n{signature}\n\nIf you'd prefer not to hear from us again, just reply and "
+    "let me know.")
+
+
+def _shown_key(person_id: int) -> str:
+    """Where the preview last written to the Sheet for this person is kept."""
+    return f"shown_preview:{person_id}"
+
+
 def pull_reviews(db: Database, sheet: Sheet, facts: dict, templates: dict) -> int:
     """
     Store your notes from the Candidates tab:
     - the reason you wrote for approving or not (kept for refining the AI later)
     - your edits to the email preview, which then replace the generated email.
+    A preview counts as edited only if it differs from what the program last
+    wrote there, so a template or Fact sheet change is never mistaken for your edit.
     Returns how many edited emails were picked up.
     """
     edits = 0
@@ -70,18 +89,40 @@ def pull_reviews(db: Database, sheet: Sheet, facts: dict, templates: dict) -> in
         if reason != (p["decision_reason"] or ""):
             db.update_person(p["id"], decision_reason=reason)
 
+        if p["gmail_thread_id"]:
+            continue  # already sent; nothing to edit
+        shown = db.get_kv(_shown_key(p["id"]))
+        if shown is None and p["custom_body"] and _is_legacy(p, facts):
+            # An earlier version stored an unedited old-style preview as your edit; undo that.
+            db.update_person(p["id"], custom_subject=None, custom_body=None)
+            p = db.person(p["id"])
         # Only emails not yet sent can be edited; older Sheets used "Email preview".
         cell = row.get(PREVIEW_HEADER, row.get("Email preview", ""))
-        if p["gmail_thread_id"] or not p["personal_line"] or not cell.strip() or not templates:
+        if not p["personal_line"] or not cell.strip() or not templates:
             continue
+        if shown is not None and _same(cell, shown):
+            continue  # unchanged since the program wrote it
         subject, body = parse_preview(cell)
         referrer = db.person(p["referred_by"])["name"] if p["referred_by"] else ""
         current_subject, current_body = first_email(p, facts, templates, referrer)
         if _same(body, current_body) and (not subject or subject == current_subject):
             continue
+        if shown is None and _is_legacy_text(p, facts, subject, body):
+            continue  # an old-style preview nobody edited
         db.update_person(p["id"], custom_subject=subject or current_subject, custom_body=body)
         edits += 1
     return edits
+
+
+def _is_legacy(p, facts: dict) -> bool:
+    """True if this person's stored email is just the old template, unedited."""
+    return _is_legacy_text(p, facts, p["custom_subject"] or "", p["custom_body"] or "")
+
+
+def _is_legacy_text(p, facts: dict, subject: str, body: str) -> bool:
+    values = template_values(p, facts)
+    return _same(body, render(LEGACY_FIRST_BODY, values)) and (
+        not subject or subject == render(LEGACY_FIRST_SUBJECT, values))
 
 
 def _same(a: str, b: str) -> bool:
@@ -158,7 +199,7 @@ def push_candidates(db: Database, sheet: Sheet, facts: dict, templates: dict) ->
             background(p), to_check(p),
             p["stage"] != "shortlisted",  # Approve tick
             p["decision_reason"] or "",
-            preview(p, facts, templates, referrer) if templates else "",
+            _remember_preview(db, p, preview(p, facts, templates, referrer) if templates else ""),
             p["email"] if p["email_verified"] else (f"(unconfirmed) {p['email']}" if p["email"] else ""),
             p["email_source_url"] or "", p["linkedin_url"] or NO_LINKEDIN, p["website_url"] or "",
             "\n".join(e["source_url"] for e in evidence[:4]),
@@ -166,6 +207,13 @@ def push_candidates(db: Database, sheet: Sheet, facts: dict, templates: dict) ->
             "" if p["email_verified"] else (p["linkedin_draft"] or ""),
         ])
     sheet.write_candidates(rows)
+
+
+def _remember_preview(db: Database, p, text: str) -> str:
+    """Note the preview written to the Sheet, so a later sync can tell your edits apart."""
+    if text and not p["gmail_thread_id"]:
+        db.set_kv(_shown_key(p["id"]), text)
+    return text
 
 
 def push_activity(db: Database, sheet: Sheet) -> None:
