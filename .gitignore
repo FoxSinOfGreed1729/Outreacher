@@ -3,6 +3,7 @@
 credentials.json
 token.json
 config.yaml
+guestfinder.yaml
 
 # Local data
 outreach.db
