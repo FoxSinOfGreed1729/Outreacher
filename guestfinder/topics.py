@@ -85,7 +85,8 @@ def build_prompt(niche: str, count: int, show: dict[str, str], existing: list[di
         parts.append("Topics the team already chose (a guide to their taste):\n- "
                      + "\n- ".join(picked))
     if existing:
-        parts.append("Already on the list, so do not suggest these or close variations:\n- "
+        parts.append("Already on the list, under this niche or another, so do not suggest these "
+                     "or close variations:\n- "
                      + "\n- ".join(t["topic"] for t in existing))
     parts.append(f"Suggest {count} topics.")
     return "\n\n".join(parts)

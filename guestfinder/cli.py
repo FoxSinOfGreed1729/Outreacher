@@ -3,7 +3,7 @@ The `guests` command.
 
     guests connect <link>        use an existing Guest finder Sheet
     guests new-sheet             or create a fresh one
-    guests topics "corporate"    suggest topics for a niche and add them to the Sheet
+    guests topics "corporate"    suggest topics for a niche, in its own tab
     guests picked                list the topics you ticked
 
 Run it from the folder that holds .env, the same folder as `outreach`. It uses
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("link", help="the Sheet's link, in quotes")
     sub.add_parser("new-sheet", help="create a new Guest finder Sheet")
     t = sub.add_parser("topics", help="suggest topics for a niche")
-    t.add_argument("niche", help='the broad niche, e.g. "corporate"')
+    t.add_argument("niche", help='the broad niche, e.g. "corporate"; it becomes the tab name')
     t.add_argument("--notes", default="", help="anything specific you want from this niche")
     t.add_argument("--count", type=int, default=12, help="how many topics (default 12)")
     sub.add_parser("picked", help="list the topics you ticked")
@@ -68,9 +68,9 @@ def _run(args) -> None:
 
     if args.command == "connect":
         sheet = TopicSheet(get_credentials(settings), sheet_id_from(args.link))
-        found = len(sheet.topics())  # also proves the Sheet opens and has the right columns
+        niches = sheet.niches()  # also proves the Sheet opens
         _save(config, sheet.sheet_id)
-        print(f"Connected. The Sheet has {found} topic(s).")
+        print(f"Connected. Niches in the Sheet: {', '.join(niches) or 'none yet'}")
         return
     if args.command == "new-sheet":
         sheet = TopicSheet(get_credentials(settings))
@@ -86,20 +86,21 @@ def _run(args) -> None:
     if args.command == "topics":
         if not settings.anthropic_api_key:
             raise TopicError("ANTHROPIC_API_KEY is missing from .env")
+        tab = sheet.niche_tab(args.niche)
         client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
-        topics = suggest_topics(client, settings.claude_model, args.niche, args.count,
+        topics = suggest_topics(client, settings.claude_model, tab, args.count,
                                 sheet.about_show(), sheet.topics(), args.notes)
         if not topics:
             print("No new topics: everything suggested is already in the Sheet.")
             return
-        sheet.add_topics(args.niche, topics)
+        sheet.add_topics(tab, topics)
         for topic in topics:
             print(f"- {topic['topic']}: {topic['covers']}")
-        print(f"\nAdded {len(topics)} topic(s). Tick the ones you want: {_link(sheet)}")
+        print(f"\nAdded {len(topics)} topic(s) to the {tab} tab. Tick the ones you want: {_link(sheet)}")
     elif args.command == "picked":
         picked = sheet.picked()
         for topic in picked:
-            print(f"- {topic['topic']}" + (f" ({topic['niche']})" if topic["niche"] else ""))
+            print(f"- {topic['niche']}: {topic['topic']}")
         print(f"\n{len(picked)} topic(s) picked." if picked
               else f"Nothing ticked yet. Tick topics here: {_link(sheet)}")
 
