@@ -1,5 +1,11 @@
 # Outreacher (pilot)
 
+> **Paused, and open to experiments.** This repository holds two programs: `outreach`, described on this page, and
+> `guests`, a newer one that only finds people and proves each claim ([guide](guestfinder/README.md)).
+>
+> - [Our story](docs/our-story.md): the goal, how Fox and Claude thought it through, and what we learned.
+> - [Developer guide](docs/developer-guide.md): how to run it, how it works, known problems and experiments to try.
+
 Outreacher finds podcast guests and invites them by email. You describe the kind of guest you want, and it does the rest:
 
 1. It finds candidates through Google.
