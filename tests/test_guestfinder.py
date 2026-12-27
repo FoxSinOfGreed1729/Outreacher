@@ -43,10 +43,10 @@ class FakeSheets:
         return NS(get=self._get, update=self._update)
 
     def _get(self, spreadsheetId, range):
-        tab, cell = re.fullmatch(r"'(.+)'(!A1:B1)?", range).groups()
+        tab, cell = re.fullmatch(r"'(.+)'(?:!A1:([A-Z])1)?", range).groups()
         rows = [[str(c).upper() if isinstance(c, bool) else c for c in row]
                 for row in self.tabs[tab.replace("''", "'")]]
-        rows = [rows[0][:2]] if cell and rows else rows
+        rows = [rows[0][:ord(cell) - 64]] if cell and rows else rows
         return NS(execute=lambda **_: {"values": rows} if rows else {})
 
     def _update(self, spreadsheetId, range, valueInputOption, body):
@@ -65,7 +65,7 @@ def listed(name, picked=False, notes="", niche="Corporate"):
 
 
 def topic(name):
-    return dict(topic=name, covers="c", why="w", examples="e", where_to_look="l")
+    return dict(topic=name, covers="c", person="p", who="w", episode="e", proof="q")
 
 
 def test_new_topics_go_below_existing_rows_and_leave_them_alone():
@@ -76,7 +76,7 @@ def test_new_topics_go_below_existing_rows_and_leave_them_alone():
     sheet = TopicSheet(None, SHEET_ID, api=fake)
     sheet.add_topics(sheet.niche_tab("corporate"), [topic("Biotech"), topic("Chips")])
     assert fake.tabs["Corporate"][1:5] == mine[:4]
-    assert fake.tabs["Corporate"][5] == [False, "Biotech", "c", "w", "e", "l", ""]
+    assert fake.tabs["Corporate"][5] == [False, "Biotech", "c", "p", "w", "e", "", "q", "", ""]
     assert [t["topic"] for t in sheet.picked()] == ["Private space", "My own topic"]
 
 
@@ -111,7 +111,7 @@ def test_niches_that_cannot_be_a_tab(niche):
 
 def test_prompt_carries_the_show_notes_ticks_and_reasons():
     prompt = build_prompt("Defence", {"Audience": "600k"}, [
-        listed("Space", picked=True, notes="close to ISRO videos"), listed("Batteries"),
+        listed("Space", picked=True, notes="close to ISRO videos"), listed("Batteries", niche="Defence"),
         listed("Fintech", notes="too dry")], "veterans too")
     before, chosen = prompt.split("Topics the team chose")
     chosen, commented = chosen.split("Topics they have not chosen")
@@ -119,7 +119,8 @@ def test_prompt_carries_the_show_notes_ticks_and_reasons():
     assert "Defence" in before and "600k" in before and "veterans too" in before
     assert "Corporate / Space" in chosen and "close to ISRO videos" in chosen
     assert "Fintech" not in chosen and "too dry" in commented and "Batteries" not in commented
-    assert "Batteries" in everything
+    # Topics in other tabs are not repeats, so a renamed tab does not hold back a new one.
+    assert "Batteries" in everything and "Space" not in everything and "Fintech" not in everything
 
 
 def test_topic_names_become_safe_tab_names():

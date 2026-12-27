@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date
@@ -67,6 +67,12 @@ CHOOSE = """You choose which people to research further as guests for a podcast.
 the show and its taste. Prefer a specific, dramatic or surprising story over a grand job title,
 and people who could realistically say yes over national celebrities. Leave out anyone who doesn't
 fit the topic or breaks something the show avoids. Answer with their numbers, best first."""
+
+RANK = """You rank people who have all been checked as guests for one podcast topic. The first one is the
+winner: the person you would call first. Judge the story above all: is it specific, dramatic or
+surprising, and could it hold a general audience for an hour? Then how well it fits the show and its
+taste, whether the person could realistically say yes, and whether anything under "check first" is
+serious. A grand title does not count. Answer with every number, best first."""
 
 CHECK = """You check facts about one person, using numbered extracts from web pages. Some pages may be about
 someone else with the same name: put only pages that are clearly about this person in same_person.
@@ -121,6 +127,7 @@ SCHEMAS = {
     "pick pages": _NUMBERS,
     "read page": record(people=many(record(name=TEXT, role=TEXT, story=TEXT, quote=TEXT))),
     "choose people": _NUMBERS,
+    "rank people": _NUMBERS,
     "check person": record(same_person=many(NUMBER), who=many(_PROOF), story=many(_PROOF),
                            now=many(_PROOF), service=many(_PROOF), problems=many(_PROBLEM)),
     "write row": record(who=TEXT, episode=TEXT, real_story=YES_NO, fits=YES_NO, reason=TEXT),
@@ -166,15 +173,39 @@ class Researcher:
         self.today = today or date.today()
 
     # --- the topic ------------------------------------------------------------
-    def find_people(self, topic: dict, want: int, rounds: int, skip: set[str],
-                    liked: list[str] = ()) -> Iterator[Person]:
+    def find_best(self, topic: dict, want: int, rounds: int, skip: set[str], liked: list[str] = (),
+                  known: list[Candidate] = ()) -> tuple[list[Person], list[Person]]:
         """
-        Search a topic until ``want`` people are proven or ``rounds`` run out. Gives each checked
-        person as soon as they are ready, proven or not, so nothing is lost if the run stops.
+        Find the best people for a topic. Returns (proven people, best first, and those who failed).
+        More people are checked than wanted, so the best is chosen on proven stories, not promises.
 
-        skip   normalised names that are already in the Sheet
-        liked  short descriptions of people the team ticked, to find more like them
+        want    stop searching once this many are proven, or when ``rounds`` run out
+        skip    normalised names that are already in the Sheet
+        liked   short descriptions of people the team ticked, to find more like them
+        known   people already seen on pages about this topic, considered with the new ones
         """
+        checked = list(self._find_people(topic, want, rounds, skip, liked, known))
+        proven = [p for p in checked if not p.failed]
+        return self._rank(topic, proven, liked), [p for p in checked if p.failed]
+
+    def _rank(self, topic: dict, people: list[Person], liked) -> list[Person]:
+        """Proven people, best first."""
+        if len(people) < 2:
+            return people
+        listed = "\n".join(f"{i}. {p.name}. {p.who} {p.episode} Check first: "
+                           f"{' '.join(p.check_first) or 'nothing'}" for i, p in enumerate(people, 1))
+        try:
+            answer = self._ask("rank people", RANK, f"{self._brief(topic, liked)}\n\nPeople:\n{listed}")
+        except StopRun:
+            raise
+        except AIError:
+            return people  # they are already in the order they looked best before the checks
+        best = numbered(answer["numbers"], people)
+        return best + [p for p in people if p not in best]
+
+    def _find_people(self, topic: dict, want: int, rounds: int, skip: set[str], liked,
+                     known) -> Iterator[Person]:
+        """Search and check people in rounds. Gives everyone who was checked, proven or not."""
         checked: list[Person] = []
         seen, searched, opened, proven = set(skip), [], set(), 0
         for number in range(1, rounds + 1):
@@ -187,9 +218,10 @@ class Researcher:
             results = [r for r in found if r.url not in opened]
             urls = self._pick_pages(topic, results)
             opened.update(urls)
-            candidates = [c for c in self._read_pages(topic, urls) if person_key(c.name) not in seen]
+            everyone = _merged([*(known if number == 1 else []), *self._read_pages(topic, urls)])
+            candidates = [c for c in everyone if person_key(c.name) not in seen]
             self.say(f"  Looked at {len(urls)} page(s), found {len(candidates)} new name(s)")
-            chosen = self._choose(topic, candidates, 2 * (want - proven), liked)
+            chosen = self._choose(topic, candidates, max(WORKERS, 2 * (want - proven)), liked)
             while chosen and proven < want:
                 batch, chosen = chosen[:WORKERS], chosen[WORKERS:]
                 for person in self.each(lambda c: self.check(c, topic), batch):
@@ -236,15 +268,8 @@ class Researcher:
             # A name or sentence that isn't on the page was made up, so it is dropped.
             return [(p, url) for p in answer["people"] if page.about(p["name"]) and page.has(p["quote"])]
 
-        found: dict[str, Candidate] = {}
-        for person, url in (item for items in self.each(read, urls) for item in items):
-            key = person_key(person["name"])
-            if not key:
-                continue
-            known = found.setdefault(key, Candidate(person["name"].strip(), person["role"], person["story"]))
-            if url not in known.urls:
-                known.urls.append(url)
-        return list(found.values())
+        return _merged(Candidate(p["name"].strip(), p["role"], p["story"], [url])
+                       for people in self.each(read, urls) for p, url in people)
 
     def _choose(self, topic: dict, people: list[Candidate], most: int, liked) -> list[Candidate]:
         """The most promising people, best first."""
@@ -447,6 +472,17 @@ class Researcher:
         if liked:
             parts.append("People the team ticked. Find more like them:\n- " + "\n- ".join(liked))
         return "\n\n".join(parts + [self._show()])
+
+
+def _merged(people: Iterable[Candidate]) -> list[Candidate]:
+    """Join entries for the same person, keeping every page they were on."""
+    found: dict[str, Candidate] = {}
+    for person in people:
+        key = person_key(person.name)
+        if key:
+            known = found.setdefault(key, Candidate(person.name, person.role, person.story))
+            known.urls += [url for url in person.urls if url not in known.urls]
+    return list(found.values())
 
 
 def person_key(name: str) -> str:

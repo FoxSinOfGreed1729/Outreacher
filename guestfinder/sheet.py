@@ -4,16 +4,15 @@ The two Google Sheets, both separate from the "Guest outreach pilot" one.
 Guest finder (``TopicSheet``)
     About the show   what the show covers and what the host likes. The AI reads this
                      before it suggests anything, so better notes give better results.
-    One per niche    for example Defence. Lists that niche's topics.
-    "Defence people" the proven people found for each of those topics.
+    One per niche    for example Defence. Each row is a topic with its winner: the best
+                     proven person found for it.
     Not proven yet   people who failed a check, with the reason.
 
 Guest shortlist (``ShortlistSheet``)
     One per topic    the deeper search: a fuller profile of each person.
     Not proven yet   as above.
 
-You tick Pick on the topics and people you want, and can add your own topic on the next
-empty row. Tabs you add yourself are ignored.
+You tick Pick on the rows you want, and can add your own topic on the next empty row. Tabs you add yourself are ignored.
 
 The program only ever adds rows below the last one. It never changes or removes a row
 that is already there, so your ticks and edits are safe.
@@ -32,20 +31,22 @@ TOPIC_FIELDS = {
     "Pick": "picked",
     "Topic": "topic",
     "What it covers": "covers",
-    "Why it suits the show": "why",
-    "Examples to check": "examples",
-    "Where to find lists": "where_to_look",
-    "Your notes": "notes",
-}
-TOPIC_HEADERS = list(TOPIC_FIELDS)
-PEOPLE_FIELDS = {
-    "Pick": "picked",
-    "Person": "person",
-    "Topic": "topic",
+    "Winner": "person",
     "Who they are": "who",
     "The episode": "episode",
     "Check first": "check_first",
     "Proof": "proof",
+    "Runners-up": "examples",
+    "Your notes": "notes",
+}
+# Tabs made before topics had a winner. They are still read, for your ticks and notes.
+OLD_TOPIC_FIELDS = {
+    "Pick": "picked",
+    "Topic": "topic",
+    "What it covers": "covers",
+    "Why it suits the show": "why",
+    "Examples to check": "examples",
+    "Where to find lists": "where_to_look",
     "Your notes": "notes",
 }
 SHORTLIST_FIELDS = {
@@ -77,8 +78,7 @@ SHOW_ROWS = [
     ["What to avoid", ""],
     ["Location", ""],
 ]
-TOPIC_WIDTHS = [50, 210, 280, 280, 220, 280, 200]  # column widths in pixels
-PEOPLE_WIDTHS = [50, 170, 170, 280, 360, 280, 420, 200]
+TOPIC_WIDTHS = [50, 190, 240, 150, 260, 360, 260, 420, 280, 200]  # column widths in pixels
 SHORTLIST_WIDTHS = [50, 170, 280, 360, 340, 340, 300, 280, 420, 200]
 UNPROVEN_WIDTHS = [170, 170, 340, 300, 380, 200]
 SHOW_WIDTHS = [190, 640]
@@ -167,7 +167,7 @@ class _Book:
         if not rows or rows[0][:len(headers)] != headers:
             raise SheetError(f"The column headers in the {tab} tab are not the ones the program "
                              f"expects. They should be, in this order: {', '.join(headers)}")
-        main = "person" if "Person" in fields else "topic"
+        main = "topic" if fields in (TOPIC_FIELDS, OLD_TOPIC_FIELDS) else "person"
         result = []
         for number, row in enumerate(rows[1:], start=2):
             cells = row + [""] * (len(headers) - len(row))
@@ -213,7 +213,7 @@ class _Book:
 
 
 class TopicSheet(_Book):
-    """The Guest finder Sheet: topics, and the first proven people in each."""
+    """The Guest finder Sheet: topics, each with its winner."""
 
     def create(self, title: str = "Guest finder") -> str:
         """Create a new Sheet with the About the show tab. Returns its ID."""
@@ -228,17 +228,16 @@ class TopicSheet(_Book):
 
     def topics(self) -> list[dict]:
         """Every topic in every niche tab, including ones you typed yourself."""
-        return [{"niche": niche, **topic} for niche in self.niches()
-                for topic in self._table(niche, TOPIC_FIELDS)]
+        return [{"niche": niche, "person": "", **topic} for niche in self.niches()
+                for topic in self._table(niche, OLD_TOPIC_FIELDS if self.is_old(niche) else TOPIC_FIELDS)]
+
+    def is_old(self, tab: str) -> bool:
+        """Was this niche tab made before topics had a winner?"""
+        return (self._read(tab, "A1:G1") or [[]])[0] == list(OLD_TOPIC_FIELDS)
 
     def picked(self) -> list[dict]:
         """The topics you ticked, in every niche."""
         return [t for t in self.topics() if t["picked"]]
-
-    def people(self) -> list[dict]:
-        """Everyone in the people tabs, with your ticks and notes."""
-        return [person for tab in self._tabs_starting("Pick", "Person")
-                for person in self._table(tab, PEOPLE_FIELDS)]
 
     def about_show(self) -> dict[str, str]:
         """The filled-in lines of the About the show tab."""
@@ -259,12 +258,8 @@ class TopicSheet(_Book):
         return wanted[0].upper() + wanted[1:]
 
     def add_topics(self, tab: str, topics: list[dict]) -> None:
-        """Add suggested topics to a niche tab, unticked."""
+        """Add topics, each with its winner, to a niche tab, unticked."""
         self._add_rows(tab, TOPIC_FIELDS, TOPIC_WIDTHS, topics)
-
-    def add_people(self, niche: str, people: list[dict]) -> None:
-        """Add proven people to the niche's people tab, unticked."""
-        self._add_rows(f"{niche} people", PEOPLE_FIELDS, PEOPLE_WIDTHS, people)
 
 
 class ShortlistSheet(_Book):

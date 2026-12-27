@@ -4,10 +4,9 @@ The `guests` command.
     guests check                 test the key, the search, page opening and the Sheet
     guests connect <link>        use an existing Guest finder Sheet
     guests new-sheet             or create a fresh one
-    guests topics "defence"      find topics for a niche on the web, with example people
-    guests report "defence"      find topics, then proven people for each one
-    guests picked                list the topics and people you ticked
-    guests deeper                search deeper on what you ticked, in the Guest shortlist Sheet
+    guests topics "defence"      find topics on the web, each with one winner: a proven guest
+    guests picked                list what you ticked
+    guests deeper                profile the winners you ticked and find 2 more people for each topic
 
 Run it from the folder that holds .env, the same folder as `outreach`. It uses
 the same Claude key and the same Google sign-in (`outreach login`).
@@ -16,7 +15,6 @@ the same Claude key and the same Google sign-in (`outreach login`).
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 from pathlib import Path
 
@@ -30,7 +28,7 @@ from .ai import AI, AIError, StopRun
 from .pages import Reader
 from .research import Candidate, Person, Researcher, person_key
 from .sheet import SheetError, ShortlistSheet, TopicSheet, sheet_id_from
-from .topics import find_topics, topic_key
+from .topics import find_topics, match_requests, topic_key
 
 CONFIG_FILE = "guestfinder.yaml"  # the two Sheet IDs and which topics are done; not committed
 
@@ -43,28 +41,20 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("connect", help="use an existing Guest finder Sheet")
     c.add_argument("link", help="the Sheet's link, in quotes")
     sub.add_parser("new-sheet", help="create a new Guest finder Sheet")
-    t = sub.add_parser("topics", help="find topics for a niche on the web, with example people")
-    r = sub.add_parser("report", help="find topics, then proven people for each one")
-    for command in (t, r):
-        command.add_argument("niche", help='the broad niche, e.g. "corporate"; it becomes the tab name')
-        command.add_argument("--notes", default="", help="anything specific you want from this niche")
-        command.add_argument("--count", type=int, help="how many topics (default 12)")
-    r.add_argument("--only", action="append", default=[], metavar="TOPIC",
-                   help="research just this topic; repeat it for more than one")
-    t.add_argument("--fresh", action="store_true",
-                   help="start the niche again in a new tab, without looking at its old topics")
-    sub.add_parser("picked", help="list the topics and people you ticked")
-    d = sub.add_parser("deeper", help="search deeper on the topics and people you ticked")
-    for command, people in ((r, 4), (d, 8)):
-        command.add_argument("--people", type=int, default=people,
-                             help=f"proven people wanted per topic (default {people})")
-        command.add_argument("--again", action="store_true",
-                             help="search topics again that were already done, for more people")
-    for command in (t, r, d):
+    t = sub.add_parser("topics", help="find topics on the web, each with one proven winner")
+    t.add_argument("niche", help='the broad niche, e.g. "corporate"; it becomes the tab name')
+    t.add_argument("--notes", default="", help="anything specific you want from this niche")
+    t.add_argument("--count", type=int, default=6, help="how many topics to add (default 6)")
+    sub.add_parser("picked", help="list what you ticked")
+    d = sub.add_parser("deeper", help="profile the winners you ticked and find more people like them")
+    d.add_argument("--people", type=int, default=2, help="more people wanted per topic (default 2)")
+    d.add_argument("--again", action="store_true",
+                   help="search topics again that were already done, for more people")
+    for command in (t, d):
         command.add_argument("--limit", type=float, default=500, metavar="RUPEES",
                              help="stop when the run has cost this much (default 500)")
     args = parser.parse_args(argv)
-    if getattr(args, "count", None) is not None and not 1 <= args.count <= 30:
+    if not 1 <= getattr(args, "count", 1) <= 30:
         parser.error("--count must be between 1 and 30")
     if getattr(args, "people", 1) < 1:
         parser.error("--people must be at least 1")
@@ -83,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nStopped: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("\nStopped. Everyone found so far is saved. Run the same command to go on.", file=sys.stderr)
+        print("\nStopped. Every finished topic is saved in the Sheet.", file=sys.stderr)
         return 1
     return 0
 
@@ -111,157 +101,154 @@ def _run(args) -> None:
     if args.command == "check":
         _check(settings, sheet)
     elif args.command == "topics":
-        work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
-        try:
-            _add_topics(work, sheet, args, args.fresh)
-        finally:
-            _summary(work.ai, work.reader, "Topic search finished", sheet.link)
-    elif args.command == "report":
-        _report(settings, state, sheet, args)
+        _topics(settings, sheet, args)
     elif args.command == "picked":
-        topics, people = sheet.picked(), [p for p in sheet.people() if p["picked"]]
+        topics = sheet.picked()
         for topic in topics:
-            print(f"- Topic: {topic['niche']}: {topic['topic']}")
-        for person in people:
-            print(f"- Person: {person['person']} ({person['topic']})")
-        print(f"\n{len(topics)} topic(s) and {len(people)} person(s) ticked: {sheet.link}")
+            print(f"- {topic['niche']}: {topic['topic']} ({topic['person'] or 'no winner yet'})")
+        print(f"\n{len(topics)} ticked: {sheet.link}")
     elif args.command == "deeper":
         _deeper(settings, state, sheet, args)
 
 
-def _add_topics(work: Researcher, sheet: TopicSheet, args, fresh: bool = False) -> None:
-    """Find topics on the web and add them to the niche's tab, or to a new tab if ``fresh``."""
-    tab, existing = sheet.niche_tab(args.niche), sheet.topics()
-    niche = tab
-    if fresh:
-        # Start again without the old suggestions, which would otherwise count as repeats.
-        taken = {t["niche"] for t in existing}
-        earlier = {name for name in taken if re.fullmatch(rf"{re.escape(niche)}( \d+)?", name)}
-        existing = [t for t in existing if t["niche"] not in earlier]
-        number = 2
-        while tab in taken:
-            tab, number = sheet.niche_tab(f"{niche} {number}"), number + 1
-    topics = find_topics(work, niche, args.count or 12, existing, args.notes)
-    if not topics:
-        print("No new topics: everything found is already in the Sheet.")
-        return
-    sheet.add_topics(tab, topics)
-    for topic in topics:
-        people = topic["examples"].replace("\n", "; ")
-        print(f"- {topic['topic']}: {topic['covers']}\n    {people}")
-    print(f"Added {len(topics)} topic(s) to the {tab} tab.", flush=True)
-
-
-def _report(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
-    """Find a few proven people for each topic in a niche."""
-    ai = _ai(settings, args.limit)
-    researcher = Researcher(ai, Reader(), sheet.about_show())
+def _topics(settings: Settings, sheet: TopicSheet, args) -> None:
+    """Find topics on the web, then the winner of each, and add them to the niche's tab."""
     tab = sheet.niche_tab(args.niche)
-    listed = [t for t in sheet.topics() if t["niche"] == tab]
-    if args.only:
-        # A topic you name that isn't in the tab yet is added, as if you had typed it in.
-        new = [name for name in args.only if not _matching(listed, name)]
-        sheet.add_topics(tab, [{"topic": name} for name in new])
-    else:
-        # Running the same command again goes on with the search, without new suggestions.
-        request = f"{args.notes} {args.count or ''}"
-        if not listed or (request.strip() and not state.is_done("suggested", tab, request)):
-            _add_topics(researcher, sheet, args)
-            state.mark_done("suggested", tab, request)
-    listed = [t for t in sheet.topics() if t["niche"] == tab]
-    chosen = [t for t in listed if not args.only or any(t in _matching(listed, n) for n in args.only)]
-    waiting = [t for t in chosen if args.again or not state.is_done("reported", tab, t["topic"])]
-    waiting.sort(key=lambda t: not t["picked"])  # ticked topics first
-    if not waiting:
-        print(f"Every topic here has been searched already: {sheet.link}\n"
-              "Add --again to look for more people in them.")
-        return
-
-    skip = {person_key(p["person"]) for p in sheet.people() + sheet.unproven()}
-    total = 0
+    existing = sheet.topics()
+    if tab in sheet.niches() and sheet.is_old(tab):
+        raise SheetError(f"The {tab} tab is from the earlier version, without winners. Rename it in the "
+                         f"Sheet, for example to {tab} old, and run this again. A new {tab} tab is made.")
+    work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
+    skip = {person_key(p["person"]) for p in sheet.unproven()}
+    skip |= {person_key(t["person"]) for t in existing if t["niche"] == tab and t["person"]}
+    saved: list[dict] = []
+    requests: list[str] = []
     try:
-        for number, topic in enumerate(waiting, 1):
-            print(f"\n[{number} of {len(waiting)}] {topic['topic']}", flush=True)
+        topics, requests = find_topics(work, tab, args.count, existing, args.notes)
+        if not topics:
+            print("No new topics: everything found is already in the Sheet.")
+        for topic in topics:
+            if len(saved) == args.count:
+                break
+            print(f"\n[{len(saved) + 1} of {args.count}] {topic['topic']}: {topic['covers']}", flush=True)
             try:
-                for person in researcher.find_people(topic, args.people, rounds=2, skip=skip):
-                    if person.failed:
-                        sheet.add_unproven([_row(person)])
-                    else:
-                        sheet.add_people(tab, [_row(person)])
-                        total += 1
-                    skip.add(person_key(person.name))
-                state.mark_done("reported", tab, topic["topic"])
+                proven, failed = work.find_best(topic, 1, rounds=2, skip=skip, known=topic["known"])
             except StopRun:
                 raise
             except AIError as exc:
-                print(f"  Left this topic for the next run: {exc}")
-            print(f"  Run cost so far: about ₹{ai.rupees:.0f}", flush=True)
+                print(f"  Skipped this topic: {exc}")
+                continue
+            sheet.add_unproven([_row(p) for p in failed])
+            skip |= {person_key(p.name) for p in failed + proven[:1]}
+            if not proven and not topic["requests"]:
+                print("  Nobody could be proven, so this topic is left out.")
+                continue
+            row = _row(proven[0]) if proven else {"episode": "No winner yet: nobody could be proven."}
+            row |= {"topic": topic["topic"], "covers": topic["covers"], "requests": topic["requests"],
+                    "examples": "\n\n".join(f"{p.name}: {p.episode}\n{p.proof[0][1]}" for p in proven[1:])}
+            sheet.add_topics(tab, [row])
+            saved.append(row)
+            print(f"  Winner: {proven[0].name}. {proven[0].episode}" if proven else f"  {row['episode']}")
+            print(f"  Run cost so far: about ₹{work.ai.rupees:.0f}", flush=True)
+        _say_requests(work, requests, saved)
+    except StopRun:
+        _say_requests(None, requests, saved)
+        raise
     finally:
-        _summary(ai, researcher.reader, f"{total} proven people added", sheet.link)
-    print("Next: tick the topics and people you like, then run: guests deeper")
+        winners = sum(bool(row.get("person")) for row in saved)
+        _summary(work.ai, work.reader, f"{len(saved)} topic(s) added to the {tab} tab, {winners} with a "
+                 "winner", sheet.link)
+    if saved:
+        print("Next: tick the topics you like, then run: guests deeper")
+
+
+def _say_requests(work: Researcher | None, requests: list[str], saved: list[dict]) -> None:
+    """Say what became of each thing the team asked for, so none is dropped silently.
+
+    Without ``work``, because the run has reached its limit, it only says where each one went.
+    """
+    if not requests:
+        return
+    winners = [row for row in saved if row.get("person")]
+    matches = None
+    if work:
+        try:
+            matches = match_requests(work, requests,
+                                     [f"{w['person']}. {w['who']} {w['episode']}" for w in winners])
+        except StopRun:
+            raise
+        except AIError:
+            pass
+    print("\nWhat you asked for:")
+    for number, request in enumerate(requests):
+        topic = next((row["topic"] for row in saved if request in row["requests"]), "")
+        where = f"part of {topic}" if topic else "not in any topic this time"
+        if matches is None:
+            print(f"- {request}: {where}")
+        elif matches[number] >= 0:
+            print(f"- {request}: {winners[matches[number]]['person']}")
+        else:
+            print(f"- {request}: NO STRONG WINNER, {where}")
 
 
 def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
-    """Profile the ticked people and find more people in the ticked topics."""
-    listed, people = sheet.topics(), sheet.people()
-    topics = [t for t in listed if t["picked"]]
-    ticked = [p for p in people if p["picked"]]
-    if not topics and not ticked:
-        print(f"Nothing ticked yet. Tick topics or people first: {sheet.link}")
+    """For each ticked topic, profile its winner and find more people."""
+    ticked = sheet.picked()
+    if not ticked:
+        print(f"Nothing ticked yet. Tick some topics first: {sheet.link}")
         return
-    credentials = get_credentials(settings)
-    shortlist = ShortlistSheet(credentials, state["shortlist_id"])
+    shortlist = ShortlistSheet(get_credentials(settings), state["shortlist_id"])
     if not state["shortlist_id"]:
         state.save(shortlist_id=shortlist.create())
         print(f"Created the Guest shortlist Sheet: {shortlist.link}")
-    ai = _ai(settings, args.limit)
-    researcher = Researcher(ai, Reader(), sheet.about_show())
+    work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
     done = {person_key(p["person"]) for p in shortlist.people()}
-    liked = [f"{p['person']}: {p['episode']}" + (f" Their note: {p['notes']}" if p["notes"] else "")
-             for p in ticked]
+    skip = done | {person_key(p["person"]) for p in ticked + sheet.unproven() + shortlist.unproven()}
+    liked = [f"{t['person']}: {t['episode']}" + (f" Their note: {t['notes']}" if t["notes"] else "")
+             for t in ticked if t["person"]]
     total = 0
     try:
-        for row in ticked:
-            if person_key(row["person"]) in done:
+        for number, topic in enumerate(ticked, 1):
+            print(f"\n[{number} of {len(ticked)}] {topic['topic']}", flush=True)
+            if topic["person"] and person_key(topic["person"]) not in done:
+                print(f"  Profile of the winner, {topic['person']}", flush=True)
+                shortlist.add_people(topic["topic"], [_row(work.profile(_check_again(work, topic)))])
+                done.add(person_key(topic["person"]))
+                total += 1
+            if state.is_done("deepened", topic["niche"], topic["topic"]) and not args.again:
+                print("  Already searched. Add --again to look for more people.")
                 continue
-            print(f"\nProfile: {row['person']}", flush=True)
-            # Checked again from the start, because the facts may be weeks old by now.
-            links = [line for line in row["proof"].splitlines() if line.startswith("http")]
-            topic = next((t for t in listed if t["topic"] == row["topic"]),
-                         {"topic": row["topic"], "covers": ""})
-            person = researcher.check(Candidate(row["person"], row["who"], row["episode"],
-                                                list(dict.fromkeys(links))), topic)
-            if person.failed:
-                person.who, person.episode = row["who"], row["episode"]
-                person.check_first = [f"Could not be proven again this time: {person.failed}.",
-                                      *row["check_first"].splitlines()]
-                person.proof = []
-            shortlist.add_people(row["topic"], [_row(researcher.profile(person))])
-            done.add(person_key(row["person"]))
-            total += 1
-            print(f"  Saved. Run cost so far: about ₹{ai.rupees:.0f}", flush=True)
-
-        skip = done | {person_key(p["person"]) for p in people + sheet.unproven() + shortlist.unproven()}
-        waiting = [t for t in topics if args.again
-                   or not state.is_done("deepened", t["niche"], t["topic"])]
-        for number, topic in enumerate(waiting, 1):
-            print(f"\n[{number} of {len(waiting)}] {topic['topic']}", flush=True)
+            want = args.people if topic["person"] else args.people + 1  # no winner yet, so one more
             try:
-                for person in researcher.find_people(topic, args.people, rounds=4, skip=skip, liked=liked):
-                    if person.failed:
-                        shortlist.add_unproven([_row(person)])
-                    else:
-                        shortlist.add_people(topic["topic"], [_row(researcher.profile(person))])
-                        total += 1
-                    skip.add(person_key(person.name))
-                state.mark_done("deepened", topic["niche"], topic["topic"])
+                proven, failed = work.find_best(topic, want, rounds=3, skip=skip, liked=liked)
             except StopRun:
                 raise
             except AIError as exc:
                 print(f"  Left this topic for the next run: {exc}")
-            print(f"  Run cost so far: about ₹{ai.rupees:.0f}", flush=True)
+                continue
+            shortlist.add_unproven([_row(p) for p in failed])
+            for person in proven[:want]:
+                shortlist.add_people(topic["topic"], [_row(work.profile(person))])
+                total += 1
+            skip |= {person_key(p.name) for p in failed + proven[:want]}
+            if proven[want:]:
+                print(f"  Also proven, but not as strong: {', '.join(p.name for p in proven[want:])}")
+            state.mark_done("deepened", topic["niche"], topic["topic"])
+            print(f"  Saved. Run cost so far: about ₹{work.ai.rupees:.0f}", flush=True)
     finally:
-        _summary(ai, researcher.reader, f"{total} profile(s) added", shortlist.link)
+        _summary(work.ai, work.reader, f"{total} profile(s) added", shortlist.link)
+
+
+def _check_again(work: Researcher, row: dict) -> Person:
+    """Check a winner from the start, because the facts may be weeks old by now."""
+    links = [line for line in row["proof"].splitlines() if line.startswith("http")]
+    person = work.check(Candidate(row["person"], row["who"], row["episode"],
+                                  list(dict.fromkeys(links))), row)
+    if person.failed:
+        person.who, person.episode, person.proof = row["who"], row["episode"], []
+        person.check_first = [f"Could not be proven again this time: {person.failed}.",
+                              *row["check_first"].splitlines()]
+    return person
 
 
 def _check(settings: Settings, sheet: TopicSheet) -> None:
@@ -314,11 +301,6 @@ def _ai(settings: Settings, limit: float) -> AI:
     """Claude, with the prices and model from the settings."""
     return AI(settings.anthropic_api_key, settings.claude_model, settings.claude_input_price,
               settings.claude_output_price, limit)
-
-
-def _matching(topics: list[dict], name: str) -> list[dict]:
-    """The topics whose name contains these words."""
-    return [t for t in topics if topic_key(name) in topic_key(t["topic"])]
 
 
 def _row(person: Person) -> dict:
