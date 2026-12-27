@@ -4,6 +4,9 @@ A program for finding podcast guests, built one phase at a time. It is separate 
 has its own folder, its own command (`guests`) and its own Google Sheets. It only finds people.
 Contacting them is done by hand.
 
+This project is paused. The [developer guide](../docs/developer-guide.md) has the known problems and ideas to try,
+and [our story](../docs/our-story.md) explains how it got here.
+
 | Step | Command | What you get |
 | --- | --- | --- |
 | 1. Map | `guests map "defence"` | The kinds of people in a niche, for you to tick |
