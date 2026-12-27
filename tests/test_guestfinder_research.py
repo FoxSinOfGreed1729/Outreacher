@@ -18,7 +18,7 @@ from guestfinder import cli
 from guestfinder.ai import AI, AIError, Result, StopRun
 from guestfinder.pages import Page, Reader, may_open, read_html, same_article
 from guestfinder.research import Candidate, Person, Researcher
-from guestfinder.sheet import OLD_TOPIC_FIELDS, ShortlistSheet, TopicSheet
+from guestfinder.sheet import BRIEF_FIELDS, BRIEF_TAB, OLD_TOPIC_FIELDS, RECORD_TAB, ShortlistSheet, TopicSheet
 from guestfinder.topics import find_topics
 from tests.test_guestfinder import SHEET_ID, FakeSheets, listed
 
@@ -112,7 +112,7 @@ def evidence(prompt, **changes):
                 return [dict(page=int(number), quote=text)]
         return []
     return {"same_person": [1, 2, 3, 4], "who": on(WHO_1) + on(WHO_2), "story": on(STORY_1),
-            "now": on(WHO_2), "service": on(WHO_2), "problems": [], **changes}
+            "now": on(WHO_2), "service": on(WHO_2), "problems": [], "rules": [], **changes}
 
 
 def researcher(ai, web=WEB):
@@ -186,6 +186,23 @@ def test_a_plain_career_is_not_a_story():
     assert check(FakeAI(found=WEB, check_person=evidence, write_row=row)).failed == "Only a job title."
 
 
+def test_rules_decide_and_need_proof():
+    def judge(*rules):
+        ai = FakeAI(found=WEB, check_person=lambda p: evidence(p, rules=[
+            dict(rule=n, verdict=v, page=1, quote=q) for n, v, q in rules]))
+        topic = TOPIC | {"must": ["Retired", "Has given talks"], "never": ["Politicians"]}
+        person = researcher(ai).check(Candidate("Arun Desai", urls=[next(iter(WEB))]), topic)
+        assert "2. Must be true: Has given talks\n3. Never include: Politicians" in ai.asked[0][1]
+        return person
+    assert judge((1, "broken", STORY_1)).failed == "breaks a rule: Retired"
+    assert judge((3, "broken", STORY_1)).failed == "breaks a rule: never include: Politicians"
+    # A verdict without a real quote counts for nothing, for or against.
+    person = judge((1, "ok", "He retired long ago, they say."), (2, "not_relevant", ""),
+                   (3, "broken", "He stood for parliament in 2019."))
+    assert person.failed == "" and "Not confirmed: Retired" in person.check_first
+    assert not any("talks" in c or "Politicians" in c for c in person.check_first)
+
+
 # --- finding people ---------------------------------------------------------------------------
 def test_people_invented_by_the_ai_never_get_checked():
     ai = FakeAI(found=WEB, check_person=evidence)
@@ -228,18 +245,18 @@ def test_profile_keeps_only_what_is_printed_on_a_page():
 ANITA = "Anita Rao left ISRO after 14 years to build rocket engines in a Bengaluru garage."
 
 
-def group(name, people=(1, 2), requests=()):
-    return dict(topic=name, covers="c", people=list(people), requests=list(requests))
+def group(name, people=(1, 2), groups=()):
+    return dict(topic=name, covers="c", people=list(people), groups=list(groups))
 
 
-def topic_ai(*groups, more=(), asked_for=()):
+def topic_ai(*groups, more=()):
     """Claude, for topic finding. Reads one real person from each page, and invents another."""
     def read(prompt):
         real = [("Arun Desai", STORY_1), ("Anita Rao", ANITA)]
         return {"people": [dict(name=n, kind="k", story="s", quote=q) for n, q in real if q in prompt]
                 + [dict(name="Made Up", kind="k", story="s", quote="Nobody wrote this sentence.")]}
     asks = [list(more), []]
-    return FakeAI(plan_topics={"asked_for": list(asked_for), "searches": ["ISRO founders", "bomb disposal officers"]},
+    return FakeAI(plan_topics={"searches": ["ISRO founders", "bomb disposal officers"]},
                   read_topic_page=read, group_topics=lambda _: {
                       "topics": list(groups), "more_searches": asks.pop(0) if asks else []})
 
@@ -247,22 +264,30 @@ def topic_ai(*groups, more=(), asked_for=()):
 TOPIC_WEB = {**WEB, "https://space.example/rao": article(ANITA)}
 
 
-def topics_from(ai, existing=(), web=TOPIC_WEB, notes=""):
+def topics_from(ai, existing=(), web=TOPIC_WEB, groups=()):
     ai.found = ai.found or [Result(u, "News") for u in web]
-    return find_topics(researcher(ai, web), "Defence", 12, list(existing), notes)
+    return find_topics(researcher(ai, web), "Defence", 12, list(existing),
+                       {"groups": list(groups), "must": ["Retired"], "never": []})
 
 
 def test_topics_come_from_people_on_real_pages():
     ai = topic_ai(group("Scientists turned founders", [2, 1, 99]), group("One person only", [1]),
-                  group("Empty", []), group("PhD scholars", [], [1, 7]), group("waste to wealth"),
-                  group("Scientists Turned Founders"), asked_for=["PhD scholars"])
-    got, requests = topics_from(ai, [listed("Waste-to-Wealth", niche="Defence")], notes="PhD scholars")
-    assert requests == ["PhD scholars"]
-    assert [t["topic"] for t in got] == ["PhD scholars", "Scientists turned founders"]
-    assert [(c.name, c.urls) for c in got[1]["known"]] == [
+                  group("Empty", []), group("waste to wealth"), group("Scientists Turned Founders"))
+    got = topics_from(ai, [listed("Waste-to-Wealth", niche="Defence")])
+    assert [t["topic"] for t in got] == ["Scientists turned founders"]
+    assert [(c.name, c.urls) for c in got[0]["known"]] == [
         ("Anita Rao", ["https://space.example/rao"]), ("Arun Desai", ["https://paper-one.example/desai"])]
-    prompt = [p for step, p in ai.asked if step == "group topics"][0]
-    assert "Requests:\n1. PhD scholars" in prompt and "Made Up" not in prompt
+    assert "Made Up" not in [p for step, p in ai.asked if step == "group topics"][0]
+
+
+def test_topics_stay_inside_the_groups_and_every_group_comes_first():
+    ai = topic_ai(group("A1", groups=[1]), group("A2", groups=[1]), group("Outside", groups=[7]),
+                  group("Thin repeat", [1], [1]), group("B, nobody yet", [], [2]))
+    got = topics_from(ai, groups=["ISRO founders", "Retired officers"])
+    assert [t["topic"] for t in got] == ["A1", "B, nobody yet", "A2"]
+    for step in ("plan topics", "read topic page", "group topics"):
+        prompt = next(p for s, p in ai.asked if s == step)
+        assert "1. ISRO founders\n2. Retired officers" in prompt and "1. Must be true: Retired" in prompt
 
 
 def test_thin_topics_are_searched_once_more():
@@ -274,10 +299,6 @@ def test_thin_topics_are_searched_once_more():
     assert ai.queries == ["ISRO founders", "bomb disposal officers", "PhD scholars defence research"]
     prompts = [p for step, p in ai.asked if step == "group topics"]
     assert "Anita Rao" not in prompts[0] and "Anita Rao" in prompts[1]
-
-
-def test_empty_topics_are_kept_only_when_the_team_asked():
-    assert topics_from(topic_ai(group("PhD scholars", [], [1]), asked_for=["x"])) == ([], [])
 
 
 def test_no_topics_are_made_up_when_the_web_gives_nothing():
@@ -402,11 +423,13 @@ def finds(program):
     program.finder["OLD_Defence"] = [list(OLD_TOPIC_FIELDS), ["FALSE", "Bomb disposal experts"]]
     del program.finder["Defence"]
 
-    def run(*groups, asked_for=(), options=()):
-        ai = topic_ai(*groups, asked_for=asked_for)
+    def run(*groups, brief=(), options=()):
+        if brief:
+            program.finder[BRIEF_TAB] = [list(BRIEF_FIELDS), ["Defence", *brief]]
+        ai = topic_ai(*groups)
         program.ai.answers.update({k: ai.answers[k] for k in ("plan topics", "read topic page",
                                                               "group topics")})
-        return cli.main(["topics", "defence", "--notes", "; ".join(asked_for), *options])
+        return cli.main(["topics", "defence", *options])
     return run
 
 
@@ -438,19 +461,33 @@ def test_topics_with_a_winner_then_ticks_then_deeper(program, finds, capsys):
     assert cli.main(["deeper"]) == 0 and len(program.ai.asked) == asked  # done, so nothing is spent
 
 
-def test_every_request_is_accounted_for(program, finds, capsys):
-    program.ai.answers["match requests"] = {"matches": [dict(request=1, winner=1), dict(request=2, winner=0),
-                                                        dict(request=9, winner=5)]}
-    assert finds(group("Army experts", [1, 2], [1, 2]), group("PhD scholars", [], [3]), group("Spare"),
-                 asked_for=["bomb disposal", "HAL", "PhD scholars", "BEL"], options=["--count", "2"]) == 0
-    assert tab(program.finder["Defence"], "Topic", "Winner", "The episode") == [
-        ("Army experts", "Arun Desai", "He spent nine hours on a scooter bomb in 1993."),
-        ("PhD scholars", "", "No winner yet: nobody could be proven.")]
+def test_every_group_is_accounted_for(program, finds, capsys):
+    program.ai.answers["match groups"] = {"matches": [dict(group=1, winner=1), dict(group=9, winner=5)]}
+    assert finds(group("Army experts", groups=[1]), group("Aircraft", groups=[2]),
+                 brief=["Bomb disposal\nHAL", "Retired"]) == 0
+    assert tab(program.finder["Defence"], "Topic", "Winner", "Check first") == [
+        ("Army experts", "Arun Desai", "Not confirmed: Retired\nThe story rests on one site (paper-one.example).")]
     said = capsys.readouterr().out
-    assert "- bomb disposal: Arun Desai" in said
-    assert "- HAL: NO STRONG WINNER, part of Army experts" in said
-    assert "- PhD scholars: NO STRONG WINNER, part of PhD scholars" in said
-    assert "- BEL: NO STRONG WINNER, not in any topic this time" in said
+    assert "2 group(s) to find, 1 thing(s) that must be true, 0 to leave out" in said
+    assert "- Bomb disposal: Arun Desai" in said and "- HAL: NO STRONG WINNER" in said
+
+
+def test_everyone_checked_is_recorded_run_after_run(program, finds):
+    assert finds(group("Bomb disposal experts")) == 0
+    rows = program.finder[RECORD_TAB]
+    winner, failed = (dict(zip(rows[0], row)) for row in rows[1:])
+    assert (winner["Person"], winner["Result"], winner["Topic"]) == (
+        "Arun Desai", "Winner", "Bomb disposal experts")
+    assert winner["Found through this search"] == "ISRO founders" and "paper-one" in winner["Pages read"]
+    assert (failed["Person"], failed["Result"]) == ("Anita Rao", "Not proven")
+    assert "only one page" in failed["Why, or what to check"] and failed["The story"].startswith("Unproven")
+
+    # Going on with the same tab skips both. After a rename, everyone is considered again.
+    assert finds(group("More")) == 0
+    assert len(rows) == 3
+    program.finder["Old"] = program.finder.pop("Defence")
+    assert finds(group("Bomb disposal experts")) == 0
+    assert [row[3] for row in rows[1:]] == ["Arun Desai", "Anita Rao"] * 2
 
 
 def test_the_winner_is_the_best_proven_story_and_others_are_runners_up():
@@ -512,10 +549,10 @@ def test_a_stopped_run_keeps_finished_topics(program, finds, capsys):
             raise StopRun("Reached the spending limit")
         return {"searches": ["x"]}
     program.ai.answers["plan"] = plan
-    assert finds(group("First", [1, 2], [1]), group("Second", [1, 2], [2]), asked_for=["HAL", "BEL"]) == 1
+    assert finds(group("First", groups=[1]), group("Second", groups=[2]), brief=["HAL\nBEL"]) == 1
     captured = capsys.readouterr()
     assert "spending limit" in captured.err and "1 topic(s) added" in captured.out
-    assert "- BEL: not in any topic this time" in captured.out
+    assert "- BEL: NO STRONG WINNER" in captured.out
     assert tab(program.finder["Defence"], "Topic") == [("First",)]
 
 
@@ -523,8 +560,8 @@ def test_people_who_fail_go_to_their_own_tab(program, finds):
     program.ai.answers["check person"] = lambda p: evidence(p, story=[])
     assert finds(group("Bomb disposal experts", [1, 2])) == 0
     assert "Defence" not in program.finder
-    row = program.finder["Not proven yet"][1]
-    assert row[0] == "Arun Desai" and "no specific story" in row[3] and "paper-one" in row[4]
+    row = program.finder[RECORD_TAB][1]
+    assert row[3] == "Arun Desai" and "no specific story" in row[5] and "paper-one" in row[7]
 
 
 def test_a_ticked_topic_of_your_own_gets_people_too(program, capsys):

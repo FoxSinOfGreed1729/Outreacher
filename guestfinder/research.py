@@ -55,7 +55,8 @@ result numbers, best first."""
 
 READ_PAGE = """You list the people on a web page who could be podcast guests for a topic. Include only real,
 named, living individuals who themselves fit the topic. Leave out people who are only quoted or
-mentioned in passing, and anyone the page says has died. An empty list is a good answer.
+mentioned in passing, anyone the page says has died, and anyone the page shows breaks one of the
+team's rules. An empty list is a good answer.
 
 For each person:
 - name: as written on the page, without rank or title.
@@ -66,13 +67,15 @@ For each person:
 CHOOSE = """You choose which people to research further as guests for a podcast. Use what you are told about
 the show and its taste. Prefer a specific, dramatic or surprising story over a grand job title,
 and people who could realistically say yes over national celebrities. Leave out anyone who doesn't
-fit the topic or breaks something the show avoids. Answer with their numbers, best first."""
+fit the topic, breaks one of the team's rules or breaks something the show avoids. Prefer people who
+seem to meet every rule. Answer with their numbers, best first."""
 
 RANK = """You rank people who have all been checked as guests for one podcast topic. The first one is the
 winner: the person you would call first. Judge the story above all: is it specific, dramatic or
 surprising, and could it hold a general audience for an hour? Then how well it fits the show and its
 taste, whether the person could realistically say yes, and whether anything under "check first" is
-serious. A grand title does not count. Answer with every number, best first."""
+serious. Someone who clearly meets every rule beats someone with rules not confirmed, unless their
+story is much weaker. A grand title does not count. Answer with every number, best first."""
 
 CHECK = """You check facts about one person, using numbered extracts from web pages. Some pages may be about
 someone else with the same name: put only pages that are clearly about this person in same_person.
@@ -90,7 +93,11 @@ changed. A quote that is not on the page is thrown away by a later check.
   died; still_serving (still in uniform or in a full-time government job); allegation (an accusation, crime,
   corruption, or a serious claim that isn't proven); politics (party politics or a public campaign);
   conflict (two pages disagree about a fact); other (very old, ill, or hard to reach).
-  Say what the problem is in one short sentence.""" + UNTRUSTED
+  Say what the problem is in one short sentence.
+- rules: one entry for each numbered rule you are given. verdict is ok if a quote shows the person
+  meets it, broken if a quote shows they don't, not_relevant if the rule is about a different kind of
+  person, and unknown if no page says. Never guess: without a quote that shows it, the answer is
+  unknown. For a "never include" rule, ok means they are not that, and broken means they are.""" + UNTRUSTED
 
 WRITE = """You write one row of a guest shortlist for a podcast team in India. Use only facts in the quotes.
 If a quote doesn't say it, leave it out. Plain, short English. No praise words.
@@ -100,6 +107,7 @@ If a quote doesn't say it, leave it out. Plain, short English. No praise words.
 - real_story: true only if there is a specific event or achievement that could carry an hour. A job
   title, a long career or an award on its own is not a story.
 - fits: true only if the person fits the topic and the notes about the show.
+  False if a quote shows they break one of the team's rules.
 - reason: one short sentence explaining real_story and fits."""
 
 VERIFY = """You are a strict fact checker. Compare the text with the quotes. List every statement in the
@@ -121,6 +129,7 @@ pages that are clearly about this person. Copy every quote exactly from the page
 _PROOF = record(page=NUMBER, quote=TEXT)
 _KINDS = ["died", "still_serving", "allegation", "politics", "conflict", "other"]
 _PROBLEM = record(kind={"type": "string", "enum": _KINDS}, text=TEXT, page=NUMBER, quote=TEXT)
+_VERDICTS = ["ok", "broken", "not_relevant", "unknown"]
 _NUMBERS = record(numbers=many(NUMBER))
 SCHEMAS = {
     "plan": record(searches=many(TEXT)),
@@ -129,7 +138,9 @@ SCHEMAS = {
     "choose people": _NUMBERS,
     "rank people": _NUMBERS,
     "check person": record(same_person=many(NUMBER), who=many(_PROOF), story=many(_PROOF),
-                           now=many(_PROOF), service=many(_PROOF), problems=many(_PROBLEM)),
+                           now=many(_PROOF), service=many(_PROOF), problems=many(_PROBLEM),
+                           rules=many(record(rule=NUMBER, verdict={"type": "string", "enum": _VERDICTS},
+                                             page=NUMBER, quote=TEXT))),
     "write row": record(who=TEXT, episode=TEXT, real_story=YES_NO, fits=YES_NO, reason=TEXT),
     "verify row": record(unsupported=many(TEXT)),
     "profile": record(angles=many(record(text=TEXT, page=NUMBER, quote=TEXT)),
@@ -162,6 +173,7 @@ class Person:
     angles: list[str] = field(default_factory=list)
     interviews: list[str] = field(default_factory=list)
     contact: list[str] = field(default_factory=list)
+    found_by: list[str] = field(default_factory=list)  # the searches that led to them
 
 
 class Researcher:
@@ -171,6 +183,7 @@ class Researcher:
         """``show`` is the About the show tab. ``say`` prints progress."""
         self.ai, self.reader, self.show, self.say = ai, reader, show, say
         self.today = today or date.today()
+        self.found_by: dict[str, str] = {}  # page address -> the first search that found it
 
     # --- the topic ------------------------------------------------------------
     def find_best(self, topic: dict, want: int, rounds: int, check: int, skip: set[str],
@@ -266,7 +279,7 @@ class Researcher:
             if not page:
                 return []
             answer = self._ask("read page", READ_PAGE, f"Topic: {topic['topic']}. {topic['covers']}\n"
-                               f"Page: {page.title}\n\n{page.text[:MAX_TEXT]}", effort="low")
+                               f"{rules_text(topic)}\nPage: {page.title}\n\n{page.text[:MAX_TEXT]}", effort="low")
             # A name or sentence that isn't on the page was made up, so it is dropped.
             return [(p, url) for p in answer["people"] if page.about(p["name"]) and page.has(p["quote"])]
 
@@ -286,7 +299,9 @@ class Researcher:
     def check(self, candidate: Candidate, topic: dict) -> Person:
         """Research one person on more sites and decide whether they are proven."""
         person = Person(candidate.name, topic["topic"], urls=list(candidate.urls),
-                        who=candidate.role, episode=candidate.story)
+                        who=candidate.role, episode=candidate.story,
+                        found_by=list(dict.fromkeys(self.found_by[u] for u in candidate.urls
+                                                    if u in self.found_by)))
         try:
             pages = self._pages_about(candidate.name, candidate.urls, [
                 f"{candidate.name} {candidate.role}", f"{candidate.name} interview story"], 5)
@@ -304,7 +319,8 @@ class Researcher:
             person.failed = "only one page about them could be opened"
             return
         found = self._ask("check person", CHECK, f"Person: {person.name}, {person.who}\n"
-                          f"Topic: {topic['topic']}\nToday: {self.today}\n\n{_extracts(person.name, pages)}")
+                          f"Topic: {topic['topic']}\nToday: {self.today}\n{rules_text(topic)}\n\n"
+                          f"{_extracts(person.name, pages)}")
         mine = {n for n in found["same_person"] if 1 <= n <= len(pages)}
         who, story, now, service = (self._proven(found[k], pages, mine, person.name)
                                     for k in ("who", "story", "now", "service"))
@@ -315,6 +331,8 @@ class Researcher:
             elif problem["kind"] in ("died", "allegation", "still_serving"):
                 problems.append(("other", f"Possible, not confirmed: {problem['text']}"))
 
+        broken, unknown = self._rules(found["rules"], topic, pages, mine, person.name)
+
         # Two sites count as separate only if one isn't a copy of the other.
         sources: list[Page] = []
         for page in dict.fromkeys(page for _, page in who):
@@ -324,6 +342,8 @@ class Researcher:
         blocking = [text for kind, text in problems if kind in ("died", "still_serving")]
         if blocking:
             person.failed = blocking[0]
+        elif broken:
+            person.failed = f"breaks a rule: {broken[0]}"
         elif len(sources) < 2:
             person.failed = ("no second, separate source confirms who they are" if sources
                              else "no page clearly says who they are")
@@ -339,7 +359,7 @@ class Researcher:
         person.who, person.episode = row["who"], row["episode"]
         person.proof = [(quote, page.url) for quote, page in _unique_quotes(who[:1] + [
             next(w for w in who if w[1] is sources[1])] + story)]
-        person.check_first = [text for _, text in problems]
+        person.check_first = [text for _, text in problems] + [f"Not confirmed: {rule}" for rule in unknown]
         if len({site_of(page.url) for _, page in story}) == 1:
             person.check_first.append(f"The story rests on one site ({site_of(story[0][1].url)}).")
         dates = [page.published for _, page in now if page.published]
@@ -350,10 +370,26 @@ class Researcher:
         if not service and _served(person.who):
             person.check_first.append("Confirm how many years they served.")
 
+    def _rules(self, verdicts: list[dict], topic: dict, pages: list[Page], mine: set[int],
+               name: str) -> tuple[list[str], list[str]]:
+        """The team's rules this person breaks, and the ones no page confirms. Both need proof."""
+        must, never = topic.get("must", []), topic.get("never", [])
+        said = {}
+        for v in verdicts:
+            if v["verdict"] == "not_relevant" or self._proven([v], pages, mine, name):
+                said[v["rule"]] = v["verdict"]
+        numbered_rules = list(enumerate(must + never, 1))
+        broken = [("never include: " if n > len(must) else "") + rule
+                  for n, rule in numbered_rules if said.get(n) == "broken"]
+        # A page rarely says what someone is not, so only the "must" rules are listed as open.
+        unknown = [rule for n, rule in numbered_rules[:len(must)] if said.get(n, "unknown") == "unknown"]
+        return broken, unknown
+
     def _write(self, person: Person, topic: dict, quotes: list[tuple[str, Page]]) -> dict | None:
         """Write the row from proven quotes only, then fact check it. None if it fails."""
         facts = "\n".join(f'- "{quote}" ({page.published or "no date"})' for quote, page in quotes)
-        request = f"Person: {person.name}\nTopic: {topic['topic']}\n{self._show()}\n\nQuotes:\n{facts}"
+        request = (f"Person: {person.name}\nTopic: {topic['topic']}\n{self._show()}\n{rules_text(topic)}"
+                   f"\n\nQuotes:\n{facts}")
         complaint = ""
         for _ in range(2):  # one chance to correct it
             row = self._ask("write row", WRITE, request + complaint)
@@ -441,7 +477,13 @@ class Researcher:
 
     def search_all(self, searches: list[str]) -> list[Result]:
         """Run several searches, taking turns between them so each one is represented."""
-        lists = self.each(self.ai.search, searches)
+        def search(query: str) -> list[Result]:
+            found = self.ai.search(query)
+            for result in found:
+                self.found_by.setdefault(result.url, query)
+            return found
+
+        lists = self.each(search, searches)
         longest = max(map(len, lists), default=0)
         return [found[i] for i in range(longest) for found in lists if i < len(found)]
 
@@ -473,7 +515,17 @@ class Researcher:
             parts.append(f"Starting points: {topic['examples']}")
         if liked:
             parts.append("People the team ticked. Find more like them:\n- " + "\n- ".join(liked))
-        return "\n\n".join(parts + [self._show()])
+        return "\n\n".join(parts + [self._show(), rules_text(topic)]).strip()
+
+
+def rules_text(rules: dict) -> str:
+    """The team's rules, numbered: first what must be true, then who to leave out."""
+    must, never = rules.get("must", []), rules.get("never", [])
+    if not must + never:
+        return ""
+    lines = [f"{n}. Must be true: {rule}" for n, rule in enumerate(must, 1)]
+    lines += [f"{n}. Never include: {rule}" for n, rule in enumerate(never, len(must) + 1)]
+    return "The team's rules for every person:\n" + "\n".join(lines)
 
 
 def _merged(people: Iterable[Candidate]) -> list[Candidate]:

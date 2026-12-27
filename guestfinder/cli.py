@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import yaml
@@ -28,8 +28,8 @@ from outreach.google_auth import LoginNeeded, get_credentials
 from .ai import RUPEES_PER_DOLLAR, AI, AIError, StopRun
 from .pages import Reader
 from .research import Candidate, Person, Researcher, person_key
-from .sheet import SheetError, ShortlistSheet, TopicSheet, sheet_id_from
-from .topics import find_topics, match_requests, topic_key
+from .sheet import BRIEF_TAB, NOT_PROVEN, SheetError, ShortlistSheet, TopicSheet, sheet_id_from
+from .topics import find_topics, match_groups, topic_key
 
 CONFIG_FILE = "guestfinder.yaml"  # the Sheet IDs, which topics are done and who was proven; not committed
 KEEP_DAYS = 30  # after this, a person is checked again before their profile is written
@@ -45,7 +45,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("new-sheet", help="create a new Guest finder Sheet")
     t = sub.add_parser("topics", help="find topics on the web, each with one proven winner")
     t.add_argument("niche", help='the broad niche, e.g. "corporate"; it becomes the tab name')
-    t.add_argument("--notes", default="", help="anything specific you want from this niche")
     t.add_argument("--count", type=int, default=6, help="how many topics to add (default 6)")
     t.add_argument("--check", type=int, default=3, metavar="PEOPLE",
                    help="how many people to check for each topic before choosing (default 3)")
@@ -99,7 +98,7 @@ def _run(args) -> None:
     if args.command == "new-sheet":
         sheet = TopicSheet(get_credentials(settings))
         state.save(sheet_id=sheet.create())
-        print(f"Created the Sheet: {sheet.link}\nFill in the About the show tab first.")
+        print(f"Created the Sheet: {sheet.link}\nFill in the About the show and Search brief tabs first.")
         return
     if not state["sheet_id"]:
         raise SheetError('No Sheet yet. Run: guests connect "<link>"   or: guests new-sheet')
@@ -125,81 +124,85 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
     if tab in sheet.niches() and sheet.is_old(tab):
         raise SheetError(f"The {tab} tab is from the earlier version, without winners. Rename it in the "
                          f"Sheet, for example to {tab} old, and run this again. A new {tab} tab is made.")
+    brief = sheet.brief(tab)
+    print(_describe(tab, brief))
     work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
-    skip = {person_key(p["person"]) for p in sheet.unproven()}
-    skip |= {person_key(t["person"]) for t in existing if t["niche"] == tab and t["person"]}
+    # Going on with a tab skips who is already in it or failed. A niche started again skips nobody.
+    skip = {person_key(t["person"]) for t in existing if t["niche"] == tab and t["person"]}
+    if tab in sheet.niches():
+        skip |= {person_key(name) for name in sheet.failed(tab)}
+    run = f"{datetime.now():%d %b %Y, %H:%M}"
     saved: list[dict] = []
-    requests: list[str] = []
     try:
-        topics, requests = find_topics(work, tab, args.count, existing, args.notes)
+        topics = find_topics(work, tab, args.count, existing, brief)
         if not topics:
-            print("No new topics: everything found is already in the Sheet.")
+            print("No new topics were found that fit the brief and aren't in the Sheet already.")
         for topic in topics:
             if len(saved) == args.count:
                 break
             print(f"\n[{len(saved) + 1} of {args.count}] {topic['topic']}: {topic['covers']}", flush=True)
             try:
-                proven, failed = work.find_best(topic, 1, rounds=2, check=args.check, skip=skip,
-                                                known=topic["known"])
+                proven, failed = work.find_best({**brief, **topic}, 1, rounds=2, check=args.check,
+                                                skip=skip, known=topic["known"])
             except StopRun:
                 raise
             except AIError as exc:
                 print(f"  Skipped this topic: {exc}")
                 continue
-            sheet.add_unproven([_row(p) for p in failed])
+            sheet.add_record([_record(p, place, run, tab) for place, p in enumerate(proven)]
+                             + [_record(p, -1, run, tab) for p in failed])
             skip |= {person_key(p.name) for p in failed + proven[:1]}
-            if not proven and not topic["requests"]:
+            if not proven:
                 print("  Nobody could be proven, so this topic is left out.")
                 continue
-            row = _row(proven[0]) if proven else {"episode": "No winner yet: nobody could be proven."}
-            row |= {"topic": topic["topic"], "covers": topic["covers"], "requests": topic["requests"],
-                    "examples": "\n\n".join(f"{p.name}: {p.episode}\n{p.proof[0][1]}" for p in proven[1:])}
+            row = _row(proven[0]) | {
+                "topic": topic["topic"], "covers": topic["covers"], "groups": topic["groups"],
+                "examples": "\n\n".join(f"{p.name}: {p.episode}\n{p.proof[0][1]}" for p in proven[1:])}
             state.save_people(tab, topic["topic"], proven)  # so the deeper search can start from them
             sheet.add_topics(tab, [row])
             saved.append(row)
-            print(f"  Winner: {proven[0].name}. {proven[0].episode}" if proven else f"  {row['episode']}")
+            print(f"  Winner: {proven[0].name}. {proven[0].episode}")
             if proven[1:]:
                 print(f"  Also proven: {', '.join(p.name for p in proven[1:])}")
             print(f"  Run cost so far: about ₹{work.ai.rupees:.0f}", flush=True)
-        _say_requests(work, requests, saved)
+        _say_groups(work, brief["groups"], saved)
     except StopRun:
-        _say_requests(None, requests, saved)
+        _say_groups(None, brief["groups"], saved)
         raise
     finally:
-        winners = sum(bool(row.get("person")) for row in saved)
-        _summary(work.ai, work.reader, f"{len(saved)} topic(s) added to the {tab} tab, {winners} with a "
-                 "winner", sheet.link)
+        _summary(work.ai, work.reader, f"{len(saved)} topic(s) added to the {tab} tab, each with a winner",
+                 sheet.link)
     if saved:
         print("Next: tick the topics you like, then run: guests deeper")
 
 
-def _say_requests(work: Researcher | None, requests: list[str], saved: list[dict]) -> None:
-    """Say what became of each thing the team asked for, so none is dropped silently.
+def _describe(niche: str, brief: dict[str, list[str]]) -> str:
+    """The Search brief in use, so a typing mistake in the Sheet shows before the money is spent."""
+    if not any(brief.values()):
+        return f"There is no {niche} row in the {BRIEF_TAB} tab, so the whole niche is searched."
+    return (f"{BRIEF_TAB} for {niche}: {len(brief['groups'])} group(s) to find, {len(brief['must'])} "
+            f"thing(s) that must be true, {len(brief['never'])} to leave out")
 
-    Without ``work``, because the run has reached its limit, it only says where each one went.
+
+def _say_groups(work: Researcher | None, groups: list[str], saved: list[dict]) -> None:
+    """Say who was found for each group in the brief, so none is dropped silently.
+
+    Without ``work``, because the run has reached its limit, it goes by the topics' own groups.
     """
-    if not requests:
+    if not groups:
         return
-    winners = [row for row in saved if row.get("person")]
-    matches = None
+    matches = [[i for i, row in enumerate(saved) if group in row["groups"]] for group in groups]
     if work:
         try:
-            matches = match_requests(work, requests,
-                                     [f"{w['person']}. {w['who']} {w['episode']}" for w in winners])
+            matches = match_groups(work, groups, [f"{w['person']}. {w['who']} {w['episode']}" for w in saved])
         except StopRun:
             raise
         except AIError:
             pass
-    print("\nWhat you asked for:")
-    for number, request in enumerate(requests):
-        topic = next((row["topic"] for row in saved if request in row["requests"]), "")
-        where = f"part of {topic}" if topic else "not in any topic this time"
-        if matches is None:
-            print(f"- {request}: {where}")
-        elif matches[number] >= 0:
-            print(f"- {request}: {winners[matches[number]]['person']}")
-        else:
-            print(f"- {request}: NO STRONG WINNER, {where}")
+    print("\nWinners for each group:")
+    for group, found in zip(groups, matches):
+        names = [saved[i]["person"] for i in dict.fromkeys(found)]
+        print(f"- {group}: {', '.join(names) or 'NO STRONG WINNER'}")
 
 
 def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
@@ -214,7 +217,9 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
         print(f"Created the Guest shortlist Sheet: {shortlist.link}")
     work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
     done = {person_key(p["person"]) for p in shortlist.people()}
-    skip = done | {person_key(p["person"]) for p in ticked + sheet.unproven() + shortlist.unproven()}
+    skip = done | {person_key(p["person"]) for p in ticked + shortlist.unproven()}
+    skip |= {person_key(name) for niche in {t["niche"] for t in ticked} for name in sheet.failed(niche)}
+    ticked = [t | sheet.brief(t["niche"]) for t in ticked]
     liked = [f"{t['person']}: {t['episode']}" + (f" Their note: {t['notes']}" if t["notes"] else "")
              for t in ticked if t["person"]]
     total = 0
@@ -295,6 +300,8 @@ def _check_again(work: Researcher, row: dict) -> Person:
 def _check(settings: Settings, sheet: TopicSheet) -> None:
     """Try each part once, so a problem shows up before a long run."""
     print(f"Google Sheet: working. Niches: {', '.join(sheet.niches()) or 'none yet'}")
+    for niche in sheet.briefs():
+        print(_describe(niche, sheet.brief(niche)))
     ai, reader = _ai(settings, 20), Reader()
     results = ai.search("ISRO scientists who left to start space companies")
     if not results:
@@ -368,6 +375,15 @@ def _row(person: Person) -> dict:
         "urls": "\n".join(person.urls), "angles": "\n".join(f"- {a}" for a in person.angles),
         "interviews": "\n".join(person.interviews), "contact": "\n".join(person.contact),
     }
+
+
+def _record(person: Person, place: int, run: str, niche: str) -> dict:
+    """Someone who was checked, as a row of the Search record. ``place`` 0 is the winner, -1 failed."""
+    result = NOT_PROVEN if place < 0 else ["Winner", "Second winner"][place] if place < 2 else "Also proven"
+    row = _row(person)
+    return row | {"run": run, "niche": niche, "result": result, "found_by": "\n".join(person.found_by),
+                  "why": row["failed"] or row["check_first"],
+                  "episode": ("Unproven: " if place < 0 else "") + row["episode"]}
 
 
 def _summary(ai: AI, reader: Reader, result: str, link: str) -> None:

@@ -4,15 +4,19 @@ The two Google Sheets, both separate from the "Guest outreach pilot" one.
 Guest finder (``TopicSheet``)
     About the show   what the show covers and what the host likes. The AI reads this
                      before it suggests anything, so better notes give better results.
+    Search brief     for each niche: which groups to look for, and the rules every person has
+                     to meet. You write it; the program only reads it.
     One per niche    for example Defence. Each row is a topic with its winner, the best
                      proven person found for it, and a second winner if there was one.
-    Not proven yet   people who failed a check, with the reason.
+    Search record    everyone the topic runs checked, proven or not, run by run, to help improve
+                     the search.
 
 Guest shortlist (``ShortlistSheet``)
     One per topic    the deeper search: a fuller profile of each person.
-    Not proven yet   as above.
+    Not proven yet   people who failed a check, with the reason.
 
-You tick Pick on the rows you want, and can add your own topic on the next empty row. Tabs you add yourself are ignored.
+You tick Pick on the rows you want, and can add your own topic on the next empty row.
+Tabs you add yourself are ignored.
 
 The program only ever adds rows below the last one. It never changes or removes a row
 that is already there, so your ticks and edits are safe.
@@ -25,6 +29,8 @@ import re
 from googleapiclient.discovery import build
 
 SHOW_TAB = "About the show"
+BRIEF_TAB = "Search brief"
+RECORD_TAB = "Search record"
 
 # Column header in the Sheet -> field name in the program.
 TOPIC_FIELDS = {
@@ -61,6 +67,25 @@ SHORTLIST_FIELDS = {
     "Proof": "proof",
     "Your notes": "notes",
 }
+BRIEF_FIELDS = {  # one row for each niche; in the other cells, one item per line
+    "Niche": "niche",
+    "Groups to find": "groups",
+    "Must be true of everyone": "must",
+    "Never include": "never",
+}
+RECORD_FIELDS = {
+    "Run": "run",
+    "Niche": "niche",
+    "Topic": "topic",
+    "Person": "person",
+    "Result": "result",
+    "Why, or what to check": "why",
+    "The story": "episode",
+    "Pages read": "urls",
+    "Found through this search": "found_by",
+    "Your notes": "notes",
+}
+NOT_PROVEN = "Not proven"  # the result of someone who failed a check
 UNPROVEN_FIELDS = {
     "Person": "person",
     "Topic": "topic",
@@ -80,6 +105,8 @@ SHOW_ROWS = [
 ]
 TOPIC_WIDTHS = [50, 190, 240, 150, 260, 360, 260, 420, 280, 200]  # column widths in pixels
 SHORTLIST_WIDTHS = [50, 170, 280, 360, 340, 340, 300, 280, 420, 200]
+BRIEF_WIDTHS = [120, 360, 360, 360]
+RECORD_WIDTHS = [130, 100, 180, 150, 120, 300, 340, 360, 260, 200]
 UNPROVEN_WIDTHS = [170, 170, 340, 300, 380, 200]
 SHOW_WIDTHS = [190, 640]
 ROWS = 1000  # rows in a new tab
@@ -113,14 +140,6 @@ class _Book:
         """The Sheet's web address."""
         return f"https://docs.google.com/spreadsheets/d/{self.sheet_id}"
 
-    def add_unproven(self, people: list[dict]) -> None:
-        """Add people who failed a check, with the reason."""
-        self._add_rows(UNPROVEN_TAB, UNPROVEN_FIELDS, UNPROVEN_WIDTHS, people)
-
-    def unproven(self) -> list[dict]:
-        """Everyone in the Not proven yet tab."""
-        return self._table(UNPROVEN_TAB, UNPROVEN_FIELDS) if UNPROVEN_TAB in self._tab_names() else []
-
     def _new_sheet(self, title: str, tab: str, columns: int) -> int:
         """Create a Sheet with one empty tab. Returns that tab's ID."""
         made = _run(self.api.create(body={"properties": {"title": title}, "sheets": [
@@ -143,13 +162,17 @@ class _Book:
         if not items:
             return
         if tab not in self._tab_names():
-            reply = _run(self.api.batchUpdate(spreadsheetId=self.sheet_id, body={"requests": [
-                {"addSheet": {"properties": _tab_properties(tab, len(fields))}}]}))
-            self._start_tab(reply["replies"][0]["addSheet"]["properties"]["sheetId"], tab, fields, widths)
+            self._add_tab(tab, fields, widths)
         filled = [number for number, _ in self._rows(tab, fields)]
         self._write(tab, max(filled, default=1) + 1, [
             [False if field == "picked" else item.get(field, "") for field in fields.values()]
             for item in items])
+
+    def _add_tab(self, tab: str, fields: dict[str, str], widths: list[int]) -> None:
+        """Create a tab with its headers."""
+        reply = _run(self.api.batchUpdate(spreadsheetId=self.sheet_id, body={"requests": [
+            {"addSheet": {"properties": _tab_properties(tab, len(fields))}}]}))
+        self._start_tab(reply["replies"][0]["addSheet"]["properties"]["sheetId"], tab, fields, widths)
 
     def _start_tab(self, tab_id: int, tab: str, fields: dict[str, str], widths: list[int]) -> None:
         """Write the headers of an empty tab and format it."""
@@ -161,13 +184,14 @@ class _Book:
         return [row for _, row in self._rows(tab, fields)]
 
     def _rows(self, tab: str, fields: dict[str, str]) -> list[tuple[int, dict]]:
-        """(row number in the tab, row) for each row that names a topic or person."""
+        """(row number in the tab, row) for each row that names a topic, person or niche."""
         headers = list(fields)
         rows = self._read(tab)
         if not rows or rows[0][:len(headers)] != headers:
             raise SheetError(f"The column headers in the {tab} tab are not the ones the program "
                              f"expects. They should be, in this order: {', '.join(headers)}")
-        main = "topic" if fields in (TOPIC_FIELDS, OLD_TOPIC_FIELDS) else "person"
+        main = ("topic" if fields in (TOPIC_FIELDS, OLD_TOPIC_FIELDS)
+                else "niche" if fields is BRIEF_FIELDS else "person")
         result = []
         for number, row in enumerate(rows[1:], start=2):
             cells = row + [""] * (len(headers) - len(row))
@@ -216,10 +240,11 @@ class TopicSheet(_Book):
     """The Guest finder Sheet: topics, each with its winner."""
 
     def create(self, title: str = "Guest finder") -> str:
-        """Create a new Sheet with the About the show tab. Returns its ID."""
+        """Create a new Sheet with the two tabs you fill in. Returns its ID."""
         tab_id = self._new_sheet(title, SHOW_TAB, len(SHOW_WIDTHS))
         self._write(SHOW_TAB, 1, SHOW_ROWS)
         self._format(tab_id, SHOW_WIDTHS)
+        self._add_tab(BRIEF_TAB, BRIEF_FIELDS, BRIEF_WIDTHS)
         return self.sheet_id
 
     def niches(self) -> list[str]:
@@ -244,12 +269,31 @@ class TopicSheet(_Book):
         return {row[0]: row[1] for row in self._read(SHOW_TAB)[1:]
                 if len(row) > 1 and row[0].strip() and row[1].strip()}
 
+    def briefs(self) -> list[str]:
+        """The niches that have a row in the Search brief."""
+        return [r["niche"] for r in self._brief_rows()]
+
+    def _brief_rows(self) -> list[dict]:
+        return self._table(BRIEF_TAB, BRIEF_FIELDS) if BRIEF_TAB in self._tab_names() else []
+
+    def brief(self, niche: str) -> dict[str, list[str]]:
+        """What to look for in a niche: its groups, and the rules under must and never."""
+        row = next((r for r in self._brief_rows() if r["niche"].lower() == niche.lower()), {})
+        lines = {name: [line.strip(" -•\t") for line in row.get(name, "").splitlines()]
+                 for name in ("groups", "must", "never")}
+        return {name: [line for line in found if line] for name, found in lines.items()}
+
+    def failed(self, niche: str) -> list[str]:
+        """The people in this niche who were checked and not proven."""
+        rows = self._table(RECORD_TAB, RECORD_FIELDS) if RECORD_TAB in self._tab_names() else []
+        return [r["person"] for r in rows if r["niche"] == niche and r["result"] == NOT_PROVEN]
+
     def niche_tab(self, niche: str) -> str:
         """The name of this niche's tab. Capitals don't matter, so "defence" finds "Defence"."""
         wanted = " ".join(niche.split())
         for name in self._tab_names():
             if name.lower() == wanted.lower():
-                if name in (SHOW_TAB, UNPROVEN_TAB):
+                if name in (SHOW_TAB, BRIEF_TAB, RECORD_TAB):
                     raise SheetError(f"{name} is not a niche.")
                 return name
         if not wanted or len(wanted) > 50 or re.search(r"[\[\]*?/\\:]", wanted):
@@ -260,6 +304,10 @@ class TopicSheet(_Book):
     def add_topics(self, tab: str, topics: list[dict]) -> None:
         """Add topics, each with its winner, to a niche tab, unticked."""
         self._add_rows(tab, TOPIC_FIELDS, TOPIC_WIDTHS, topics)
+
+    def add_record(self, people: list[dict]) -> None:
+        """Add everyone who was checked to the record. Earlier runs stay above them."""
+        self._add_rows(RECORD_TAB, RECORD_FIELDS, RECORD_WIDTHS, people)
 
 
 class ShortlistSheet(_Book):
@@ -279,6 +327,14 @@ class ShortlistSheet(_Book):
     def add_people(self, topic: str, people: list[dict]) -> None:
         """Add profiles to the topic's tab, unticked."""
         self._add_rows(topic_tab(topic), SHORTLIST_FIELDS, SHORTLIST_WIDTHS, people)
+
+    def add_unproven(self, people: list[dict]) -> None:
+        """Add people who failed a check, with the reason."""
+        self._add_rows(UNPROVEN_TAB, UNPROVEN_FIELDS, UNPROVEN_WIDTHS, people)
+
+    def unproven(self) -> list[dict]:
+        """Everyone in the Not proven yet tab."""
+        return self._table(UNPROVEN_TAB, UNPROVEN_FIELDS) if UNPROVEN_TAB in self._tab_names() else []
 
 
 def topic_tab(topic: str) -> str:

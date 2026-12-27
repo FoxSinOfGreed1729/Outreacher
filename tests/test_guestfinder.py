@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from guestfinder.sheet import SHOW_TAB, TOPIC_FIELDS, SheetError, TopicSheet, sheet_id_from, topic_tab
+from guestfinder.sheet import BRIEF_TAB, SHOW_TAB, TOPIC_FIELDS, SheetError, TopicSheet, sheet_id_from, topic_tab
 from guestfinder.topics import build_prompt
 
 TOPIC_HEADERS = list(TOPIC_FIELDS)
@@ -112,11 +112,14 @@ def test_niches_that_cannot_be_a_tab(niche):
 def test_prompt_carries_the_show_notes_ticks_and_reasons():
     prompt = build_prompt("Defence", {"Audience": "600k"}, [
         listed("Space", picked=True, notes="close to ISRO videos"), listed("Batteries", niche="Defence"),
-        listed("Fintech", notes="too dry")], "veterans too")
+        listed("Fintech", notes="too dry")],
+        {"groups": ["veterans too"], "must": ["Retired"], "never": ["Politicians"]})
     before, chosen = prompt.split("Topics the team chose")
     chosen, commented = chosen.split("Topics they have not chosen")
     commented, everything = commented.split("Already on the list")
-    assert "Defence" in before and "600k" in before and "veterans too" in before
+    assert "Defence" in before and "600k" in before and "looking for:\n1. veterans too" in before
+    # Rules are numbered on their own, so they are not mistaken for groups.
+    assert "1. Must be true: Retired\n2. Never include: Politicians" in before
     assert "Corporate / Space" in chosen and "close to ISRO videos" in chosen
     assert "Fintech" not in chosen and "too dry" in commented and "Batteries" not in commented
     # Topics in other tabs are not repeats, so a renamed tab does not hold back a new one.
@@ -132,3 +135,15 @@ def test_sheet_links():
     assert sheet_id_from(SHEET_ID) == SHEET_ID
     with pytest.raises(SheetError):
         sheet_id_from("https://example.com")
+
+
+def test_the_search_brief_is_read_line_by_line():
+    fake = FakeSheets()
+    sheet = TopicSheet(None, api=fake)
+    assert sheet.brief("Defence") == {"groups": [], "must": [], "never": []}  # no such tab yet
+    sheet.create()
+    assert BRIEF_TAB in fake.tabs and sheet.briefs() == []
+    fake.tabs[BRIEF_TAB].append(["defence", "- ISRO founders\n\n• DRDO", "Retired"])
+    assert sheet.brief("Defence") == {"groups": ["ISRO founders", "DRDO"], "must": ["Retired"], "never": []}
+    with pytest.raises(SheetError):
+        sheet.niche_tab("search brief")
