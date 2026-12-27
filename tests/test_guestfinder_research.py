@@ -137,8 +137,7 @@ def test_a_person_with_two_sources_and_a_story_is_proven():
     (dict(who=[dict(page=1, quote="Desai is the most decorated officer in India.")]), "no page clearly"),
     (dict(story=[dict(page=1, quote="He defused 5,000 bombs with his bare hands.")]), "no specific story"),
     (dict(same_person=[1]), "no second"),
-    (dict(problems=[dict(kind="still_serving", text="He is still serving.", page=1, quote=WHO_1)]),
-     "still serving"),
+    (dict(problems=[dict(kind="died", text="He died in 2024.", page=1, quote=WHO_1)]), "died"),
 ])
 def test_claims_that_are_not_on_the_page_do_not_count(changes, reason):
     person = check(FakeAI(found=WEB, check_person=lambda p: evidence(p, **changes)))
@@ -544,7 +543,18 @@ def test_people_seen_while_finding_topics_are_considered_for_the_winner():
     known = [Candidate("Arun Desai", "officer", "bomb", ["https://paper-one.example/desai"])]
     proven, failed = researcher(ai).find_best(TOPIC, 1, 2, 1, set(), known=known)
     assert [p.name for p in proven] == ["Arun Desai"] and failed == []
-    assert "plan" not in [step for step, _ in ai.asked]  # enough names, so no search for more
+    # The topic still gets its own searches, which are told who was already found.
+    assert "Names already found" in next(p for step, p in ai.asked if step == "plan")
+
+
+def test_more_kinds_than_topics_stops_before_anything_is_spent(program, finds, capsys):
+    kinds = "One\nTwo\nThree\nFour\nFive"
+    assert finds(group("Any", groups=[1]), brief=[kinds, ""]) == 1
+    said = capsys.readouterr().err
+    assert "5 kinds" in said and "- Five" in said and 'guests topics "defence" --count 5' in said
+    assert not program.ai.asked and "Defence" not in program.finder
+    program.ai.answers["match groups"] = {"matches": []}
+    assert finds(group("Any", groups=[1]), brief=[kinds, ""], options=["--count", "5"]) == 0
 
 
 def test_the_deeper_search_starts_from_everyone_already_proven(program, capsys):
@@ -633,6 +643,10 @@ def test_map_then_tick_then_topics(program, finds, capsys):
     assert [row[2] for row in rows[1:]] == ["Bomb disposal officers", "Army doctors"]
     assert "paper-one.example" in rows[1][5] and "Nobody found" in rows[2][5]
     assert program.finder[BRIEF_TAB][1][0] == "Defence"
+    assert cli.main(["map", "defence"]) == 0  # kinds already there are given to the AI, not repeated
+    assert len(rows) == 3
+    draft = [p for step, p in program.ai.asked if step == "draft kinds"][-1]
+    assert "don't repeat these:\n- Bomb disposal officers\n- Army doctors" in draft and "List 12 kinds" in draft
 
     asked = len(program.ai.asked)
     assert finds(group("Bomb disposal", groups=[1])) == 1  # nothing ticked, so nothing is spent

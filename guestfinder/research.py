@@ -69,7 +69,8 @@ CHOOSE = """You choose which people to research further as guests for a podcast.
 the show and its taste. Prefer a specific, dramatic or surprising story over a grand job title,
 and people who could realistically say yes over national celebrities. Leave out anyone who doesn't
 fit the topic, breaks one of the team's rules or breaks something the show avoids. Prefer people who
-seem to meet every rule. Answer with their numbers, best first."""
+seem to meet every rule. The topic and the rules were written for this search, so where they differ
+from the general notes about the show, they win. Answer with their numbers, best first."""
 
 RANK = """You rank people who have all been checked as guests for one podcast topic. The first one is the
 winner: the person you would call first. Judge the story above all: is it specific, dramatic or
@@ -91,10 +92,11 @@ changed. A quote that is not on the page is thrown away by a later check.
 - now: quotes that show what they do now, or that they were active recently.
 - service: quotes that say how long they served, for armed forces, police and government scientists.
 - problems: anything the podcast team must know, each with its quote. Kinds:
-  died; still_serving (still in uniform or in a full-time government job); allegation (an accusation, crime,
+  died; allegation (an accusation, crime,
   corruption, or a serious claim that isn't proven); politics (party politics or a public campaign);
   conflict (two pages disagree about a fact); other (very old, ill, or hard to reach).
-  Say what the problem is in one short sentence.
+  Say what the problem is in one short sentence. A current government or elected post is not a problem
+  in itself. The rules say whether it matters.
 - rules: one entry for each numbered rule you are given. verdict is ok if a quote shows the person
   meets it, broken if a quote shows they don't, not_relevant if the rule is about a different kind of
   person, and unknown if no page says. Never guess: without a quote that shows it, the answer is
@@ -112,7 +114,8 @@ If a quote doesn't say it, leave it out. Plain, short English. No praise words.
   they are with each part of it. Someone who only works with such people, comments on them or gets
   money from them is not one: a founder who talks about investors is not an investor.
 - fits: true only if the person suits the notes about the show. False if a quote shows they break one
-  of the team's rules.
+  of the team's rules. The topic and the rules win over the general notes: an elected or government
+  post is not a reason to say false unless a rule says so.
 - reason: one short sentence explaining any answer that is false."""
 
 VERIFY = """You are a strict fact checker. Compare the numbered sentences with the quotes. Go through every
@@ -133,11 +136,11 @@ pages that are clearly about this person. Copy every quote exactly from the page
 - contact: official ways to reach them for work that are printed on a page: a work email, or their
   organisation's, university's, publisher's or agent's contact. Quote where it says so. Never a
   home address or a personal phone number.
-- problems: anything new the podcast team must know: they have died, are still in government service,
+- problems: anything new the podcast team must know: they have died,
   face an allegation, or take part in party politics.""" + UNTRUSTED
 
 _PROOF = record(page=NUMBER, quote=TEXT)
-_KINDS = ["died", "still_serving", "allegation", "politics", "conflict", "other"]
+_KINDS = ["died", "allegation", "politics", "conflict", "other"]
 _PROBLEM = record(kind={"type": "string", "enum": _KINDS}, text=TEXT, page=NUMBER, quote=TEXT)
 _VERDICTS = ["ok", "broken", "not_relevant", "unknown"]
 _NUMBERS = record(numbers=many(NUMBER))
@@ -210,8 +213,7 @@ class Researcher:
         check   how many people to check in each round, so there is a choice
         skip    normalised names that are already in the Sheet
         liked   short descriptions of people the team ticked, to find more like them
-        known   people already seen on pages about this topic. If there are enough to check, the
-                first round uses them and searches for nobody new.
+        known   people already seen on pages about this topic. They compete with the new ones found.
         """
         checked = list(self._find_people(topic, want, rounds, check, skip, liked, known))
         proven = [p for p in checked if not p.failed]
@@ -243,18 +245,17 @@ class Researcher:
             already = [c.name for c in known if person_key(c.name) in skip]
             if already and number == 1:
                 self.log.add("left out", topic["topic"], "already in the Sheet or checked", already)
-            if number > 1 or len(candidates) < check:
-                self.say(f"  Round {number}: searching")
-                searches = self._plan(topic, searched, checked, liked)
-                searched += searches
-                found = self.search_all(searches)
-                if not found and not candidates and number == 1:
-                    raise AIError("none of the searches returned anything")
-                urls = self._pick_pages(topic, [r for r in found if r.url not in opened])
-                opened.update(urls)
-                candidates = [c for c in _merged([*candidates, *self._read_pages(topic, urls)])
-                              if person_key(c.name) not in seen]
-                self.say(f"  Looked at {len(urls)} page(s)")
+            self.say(f"  Round {number}: searching")
+            searches = self._plan(topic, searched, checked, liked, candidates)
+            searched += searches
+            found = self.search_all(searches)
+            if not found and not candidates and number == 1:
+                raise AIError("none of the searches returned anything")
+            urls = self._pick_pages(topic, [r for r in found if r.url not in opened])
+            opened.update(urls)
+            candidates = [c for c in _merged([*candidates, *self._read_pages(topic, urls)])
+                          if person_key(c.name) not in seen]
+            self.say(f"  Looked at {len(urls)} page(s)")
             self.say(f"  Choosing from {len(candidates)} name(s)")
             chosen = self._choose(topic, candidates, check, liked)
             for person in self.each(lambda c: self.check(c, topic), chosen):
@@ -267,7 +268,8 @@ class Researcher:
             if proven >= want:
                 return
 
-    def _plan(self, topic: dict, searched: list[str], people: list[Person], liked) -> list[str]:
+    def _plan(self, topic: dict, searched: list[str], people: list[Person], liked,
+              waiting: list[Candidate]) -> list[str]:
         """Write the next searches, building on what earlier ones found."""
         parts = [self._brief(topic, liked)]
         if searched:
@@ -275,6 +277,9 @@ class Researcher:
         if people:
             parts.append("People already checked:\n- " + "\n- ".join(
                 f"{p.name}: {p.failed or p.who}" for p in people))
+        if waiting:
+            parts.append("Names already found, so look for others as strong or stronger:\n- " + "\n- ".join(
+                f"{c.name}, {c.role}" for c in waiting))
         parts.append("Write 5 searches.")
         answer = self._ask("plan", PLAN, "\n\n".join(parts))
         done = {s.lower() for s in searched}
@@ -375,7 +380,7 @@ class Researcher:
                                      if 1 <= int(m[1]) <= len(pages) else m[0], problem["text"])
             if self._proven([problem], pages, mine, person.name):
                 problems.append((problem["kind"], problem["text"]))
-            elif problem["kind"] in ("died", "allegation", "still_serving"):
+            elif problem["kind"] in ("died", "allegation"):
                 problems.append(("other", f"Possible, not confirmed: {problem['text']}"))
 
         broken, unknown = self._rules(found["rules"], topic, pages, mine, person.name)
@@ -397,9 +402,9 @@ class Researcher:
             if all(site_of(page.url) != site_of(s.url)
                    and not same_article(page.about(person.name), s.about(person.name)) for s in sources):
                 sources.append(page)
-        blocking = [text for kind, text in problems if kind in ("died", "still_serving")]
-        if blocking:
-            person.failed = blocking[0]
+        died = [text for kind, text in problems if kind == "died"]
+        if died:
+            person.failed = died[0]
         elif broken:
             person.failed = f"breaks a rule: {broken[0]}"
         elif len(sources) < 2:

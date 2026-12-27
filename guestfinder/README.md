@@ -7,7 +7,7 @@ Contacting them is done by hand.
 | Step | Command | What you get |
 | --- | --- | --- |
 | 1. Map | `guests map "defence"` | The kinds of people in a niche, for you to tick |
-| 2. Topics | `guests topics "defence"` | 6 topics, each with one winner: a proven guest with a story |
+| 2. Topics | `guests topics "defence"` | 4 topics, each with one winner: a proven guest with a story |
 | 3. Deeper search | `guests deeper` | For each topic you tick: a full profile of the winner, and 2 more people |
 
 ## Set up (once)
@@ -28,17 +28,18 @@ reads before every search, and the **Search brief** tab. If Google says the sign
 
 1. **Test it first.** `guests check` tries the Sheet, Claude, the web search and opening pages, for a
    rupee or two.
-2. **Map the niche.** `guests map "defence"` adds about 12 to 15 kinds of people to the **Niche map**
+2. **Map the niche.** `guests map "defence"` adds kinds of people to the **Niche map**
    tab, such as test pilots or army doctors, with a few names as examples. The names aren't checked
-   yet. Tick the kinds you want, and add your own on the next empty row.
-3. **Read the rules.** The **Search brief** tab has one row for each niche. A new niche starts with the
-   rules of the one before. Change them if you like, with one item per line in each cell:
+   yet. Tick up to 4 kinds, and add your own on the next empty row. If you already have some in
+   mind, type them in first with the niche's name, and the program finds the ones you didn't think of.
+3. **Read the rules.** The **Search brief** tab has one row for each niche. A new niche starts with a few
+   general rules. Change them if you like, with one item per line in each cell:
    - **Must be true of everyone:** for example "Has spoken in public before".
    - **Never include:** for example "Politicians".
    - **Groups to find:** leave this empty if you use the map. Anything here is searched as well.
 
-   Being alive, not in government service, and having a specific story are always required, so they
-   don't need a line.
+   Being alive and having a specific story are always required, so they don't need a line. People
+   still in government service are allowed unless a rule says otherwise.
 4. **Get the topics.**
    ```bash
    guests topics "defence"
@@ -56,7 +57,7 @@ reads before every search, and the **Search brief** tab. If Google says the sign
 
 `guests picked` lists your ticks. The program never changes a row that is already there.
 
-- **More topics:** run `guests topics` again. It adds up to 6 new ones to the same tab.
+- **More topics:** run `guests topics` again. It adds up to 4 new ones to the same tab.
 - **Start a niche again:** rename its tab, for example to "Defence old", and run it again. Topics in
   other tabs don't count as repeats, and everyone can be considered again.
 - **Improve the search:** the **Search record** tab lists everyone each topics run checked, with the
@@ -68,7 +69,7 @@ reads before every search, and the **Search brief** tab. If Google says the sign
 
 | Option | For | Meaning |
 | --- | --- | --- |
-| `--count 5` | topics | How many topics to add (6, or one for each kind you ticked if that is more) |
+| `--count 5` | topics | How many topics to add (4). Every kind you ticked needs one, so with more ticks than this the run stops before spending anything |
 | `--check 5` | topics | How many people to check per topic before choosing (3). More gives a better choice, and costs more |
 | `--people 3` | deeper | How many more people per topic, besides the winner (2) |
 | `--limit 300` | map, topics, deeper | Stop when this run has cost about this many rupees (500) |
@@ -82,9 +83,9 @@ about, and groups those people into topics. Then it searches again for topics th
 Plain code confirms that each person is really on the page. A topic needs at least two real people,
 unless it is the only one for a group in your brief.
 
-For each topic it then checks the three most promising people, and picks the winner from those who are
-proven. It searches for more people if it has fewer than three names, or if nobody is proven. A topic that still has no
-winner is left out.
+Each topic then gets its own 5 searches and up to 12 more pages. The three most promising people, out of
+everyone found so far, are checked, and the winner is picked from those who are proven. If nobody is
+proven, it searches once more. A topic that still has no winner is left out.
 
 ## How someone gets on the list
 
@@ -96,7 +97,7 @@ confirms that sentence is really on the page. To be proven, a person needs:
 - a specific story, with every number and statement backed by those sentences (a wrong side detail is
   cut out; a wrong main fact fails the person),
 - to be the kind of person the topic covers,
-- to be alive, out of uniform or full-time government service, and a fit for the show.
+- to be alive, and a fit for the show.
 
 They must also break none of the rules in your brief. A rule counts as broken only if a sentence on a
 page shows it. A "must" rule that no page confirms is listed under **Check first**, and counts against

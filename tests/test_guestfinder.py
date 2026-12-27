@@ -176,10 +176,11 @@ def test_ticked_kinds_become_the_groups():
     assert "1. Founders: People who started. The team's note: not tech\n2. Whistleblowers" in prompt
 
 
-def test_a_new_niche_starts_with_your_last_rules():
+def test_a_new_niche_starts_with_general_rules():
     fake = FakeSheets()
     sheet = TopicSheet(None, api=fake)
     assert sheet.add_rules("Defence")
-    fake.tabs[BRIEF_TAB][1][2] = "My own rule"
-    assert sheet.add_rules("Corporate") and not sheet.add_rules("corporate")
-    assert sheet.brief("Corporate")["must"] == ["My own rule"] and sheet.brief("Corporate")["never"]
+    fake.tabs[BRIEF_TAB][1][2] = "Only for defence"
+    assert sheet.add_rules("Heritage") and not sheet.add_rules("heritage")
+    rules = sheet.brief("Heritage")
+    assert "Only for defence" not in rules["must"] and rules["must"] and rules["never"]

@@ -38,6 +38,7 @@ from .sheet import BRIEF_TAB, MAP_TAB, NOT_PROVEN, SheetError, ShortlistSheet, T
 from .topics import find_topics, match_groups, topic_key
 
 CONFIG_FILE = "guestfinder.yaml"  # the Sheet IDs, which topics are done and who was proven; not committed
+TOPICS = 4  # topics a run adds. Few, so that each one is searched well
 KEEP_DAYS = 30  # after this, a person is checked again before their profile is written
 
 
@@ -53,8 +54,8 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("niche", help='the broad niche, e.g. "corporate"')
     t = sub.add_parser("topics", help="find topics on the web, each with one proven winner")
     t.add_argument("niche", help='the broad niche, e.g. "corporate"; it becomes the tab name')
-    t.add_argument("--count", type=int,
-                   help="how many topics to add (default 6, or one for each kind you ticked if that is more)")
+    t.add_argument("--count", type=int, default=TOPICS,
+                   help=f"how many topics to add (default {TOPICS}); at least one for each kind you ticked")
     t.add_argument("--check", type=int, default=3, metavar="PEOPLE",
                    help="how many people to check for each topic before choosing (default 3)")
     sub.add_parser("picked", help="list what you ticked")
@@ -67,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--limit", type=float, default=500, metavar="RUPEES",
                              help="stop when the run has cost this much (default 500)")
     args = parser.parse_args(argv)
-    if getattr(args, "count", None) is not None and not 1 <= args.count <= 30:
+    if not 1 <= getattr(args, "count", 1) <= 30:
         parser.error("--count must be between 1 and 30")
     if not 1 <= getattr(args, "check", 1) <= 10:
         parser.error("--check must be between 1 and 10")
@@ -170,11 +171,12 @@ def _map(settings: Settings, sheet: TopicSheet, args, log: RunLog) -> None:
         for kind in kinds:
             print(f"- {kind['kind']}: {kind['covers']}")
         if sheet.add_rules(niche):
-            print(f"\nAdded a {niche} row to the {BRIEF_TAB} tab, with the rules from your last niche.")
+            print(f"\nAdded a {niche} row to the {BRIEF_TAB} tab, with general rules to edit.")
     finally:
         _summary(work.ai, work.reader, f"{len(kinds)} kind(s) of people added to the {MAP_TAB} tab",
                  sheet.link)
-    print(f"Next: tick the kinds you want in the {MAP_TAB} tab, and add your own on the next empty row.\n"
+    print(f"Next: tick the kinds you want in the {MAP_TAB} tab, and add your own on the next empty row. "
+          f"A run finds {TOPICS} topics, so tick up to {TOPICS}.\n"
           f"Read the rules for {niche} in the {BRIEF_TAB} tab. Then run: guests topics \"{args.niche}\"")
     if niche in sheet.niches() and sheet.is_old(niche):
         print(f"Before that, rename the old {niche} tab, for example to {niche} old.")
@@ -192,7 +194,14 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args, log: RunL
     if not brief["groups"] and sheet.kinds(tab):
         raise SheetError(f"Nothing is ticked for {tab} in the {MAP_TAB} tab. Tick the kinds of people you "
                          "want, then run this again.")
-    count = args.count or max(6, len(brief["groups"]))
+    count, groups = args.count, brief["groups"]
+    if len(groups) > count:
+        raise SheetError(
+            f"{len(groups)} kinds of people are chosen for {tab}, but this run is for {count} topic(s), "
+            "and every kind needs one. Nothing was spent.\n- " + "\n- ".join(groups)
+            + f"\nEither untick some in the {MAP_TAB} tab, or shorten Groups to find in the {BRIEF_TAB} "
+            f"tab, until {count} or fewer are left. Or search them all, which costs more: "
+            f"guests topics \"{args.niche}\" --count {len(groups)}")
     print(_describe(tab, brief))
     log.add("brief", tab, _describe(tab, brief),
             [f"{name}: {line}" for name in ("groups", "must", "never") for line in brief[name]])

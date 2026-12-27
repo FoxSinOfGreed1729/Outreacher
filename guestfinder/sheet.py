@@ -6,7 +6,7 @@ Guest finder (``TopicSheet``)
                      before it suggests anything, so better notes give better results.
     Niche map        the kinds of people in each niche. The ones you tick are searched.
     Search brief     for each niche: the rules every person has to meet, and any extra groups
-                     to look for. A new niche starts with the rules of the one before.
+                     to look for. A new niche starts with a few general rules.
     One per niche    for example Defence. Each row is a topic with its winner, the best
                      proven person found for it, and a second winner if there was one.
     Search record    everyone the topic runs checked, proven or not, run by run, to help improve
@@ -80,10 +80,12 @@ MAP_FIELDS = {
     "Examples, not checked yet": "examples",
     "Your notes": "notes",
 }
-FIRST_RULES = {  # for the first niche; after that, your own rules are carried over
+FIRST_RULES = {  # what a new niche starts with, for you to change
     "must": "Did the thing themselves, not just managed or commented on it\n"
-            "Is free to speak in public\nHas spoken in public before, such as in an interview or talk",
-    "never": "Politicians\nPeople known only for a title\nAnyone in a current controversy",
+            "Has spoken in public before, such as in an interview or talk",
+    "never": "Serving officers of the forces, police or intelligence agencies\n"
+             "Anyone facing fraud or corruption allegations\n"
+             "Anyone whose story is mainly party politics\nPeople known only for a title or award",
 }
 BRIEF_FIELDS = {  # one row for each niche; in the other cells, one item per line
     "Niche": "niche",
@@ -273,10 +275,11 @@ class TopicSheet(_Book):
     """The Guest finder Sheet: topics, each with its winner."""
 
     def create(self, title: str = "Guest finder") -> str:
-        """Create a new Sheet with the two tabs you fill in. Returns its ID."""
+        """Create a new Sheet with the tabs you fill in. Returns its ID."""
         tab_id = self._new_sheet(title, SHOW_TAB, len(SHOW_WIDTHS))
         self._write(SHOW_TAB, 1, SHOW_ROWS)
         self._format(tab_id, SHOW_WIDTHS)
+        self._add_tab(MAP_TAB, MAP_FIELDS, MAP_WIDTHS)
         self._add_tab(BRIEF_TAB, BRIEF_FIELDS, BRIEF_WIDTHS)
         return self.sheet_id
 
@@ -339,13 +342,10 @@ class TopicSheet(_Book):
         self._add_rows(MAP_TAB, MAP_FIELDS, MAP_WIDTHS, [{**k, "niche": niche} for k in kinds])
 
     def add_rules(self, niche: str) -> bool:
-        """Give a new niche its row in the Search brief, with the last niche's rules. True if added."""
-        rows = self._brief_rows()
-        if any(r["niche"].lower() == niche.lower() for r in rows):
+        """Give a new niche its row in the Search brief, with general rules. True if added."""
+        if any(name.lower() == niche.lower() for name in self.briefs()):
             return False
-        rules = rows[-1] if rows else FIRST_RULES
-        self._add_rows(BRIEF_TAB, BRIEF_FIELDS, BRIEF_WIDTHS, [
-            {"niche": niche, "must": rules["must"], "never": rules["never"]}])
+        self._add_rows(BRIEF_TAB, BRIEF_FIELDS, BRIEF_WIDTHS, [{"niche": niche, **FIRST_RULES}])
         return True
 
     def failed(self, niche: str) -> list[str]:

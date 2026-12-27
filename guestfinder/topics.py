@@ -49,8 +49,8 @@ between the groups. Otherwise cover every direction before opening a second page
 Answer with the result numbers, best first."""
 
 READ_PAGE = """You list the real people a web page tells about who fit a niche, for a podcast team in India. Leave
-out anyone only quoted or mentioned in passing, and anyone the page says has died. Leave out serving
-politicians, anyone outside the team's groups if there are any, and anyone the page shows breaks one of
+out anyone only quoted or mentioned in passing, and anyone the page says has died. Leave out
+anyone outside the team's groups if there are any, and anyone the page shows breaks one of
 the team's rules. At most 10 people. An empty list is a good answer.
 
 For each person:
@@ -74,10 +74,9 @@ A good topic:
 The team wants a few strong topics, each with one outstanding guest. If they name groups, every topic
 must sit inside a group: split a group into sharper topics, such as one project, event or kind of
 work, and never add a topic outside the groups. Cover every group once before giving any group a
-second topic. Only when there are more groups than topics may one topic join related groups. Then order
-by how well the stories suit the show. The topics the team chose before, and their notes, show what
-they like: carry over the reason, not the subject. A topic they have not chosen is undecided, not
-rejected, unless their note says so. The team's rules are about people, so never make a topic of one.
+second topic. Then order by how well the stories suit the show. The topics the team chose before, and
+their notes, show what they like: carry over the reason, not the subject. A topic they have not
+chosen is undecided, not rejected, unless their note says so. The team's rules are about people, so never make a topic of one.
 
 For each topic, in plain and short English:
 - topic: a name of 2 to 6 words.
