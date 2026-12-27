@@ -14,7 +14,7 @@ the program did. The code works, its known problems are listed below, and nobody
 | Does | Finds, vets, emails and handles replies | Finds people only, with proof |
 | Search | Gemini with Google Search | Brave Search, or Claude's web search without a Brave key |
 | Reads and judges | Claude Haiku 5.5, set by `claude_model` | The same |
-| Guide | [README](../README.md) | [guestfinder/README](../guestfinder/README.md) |
+| Guide | [outreach/README](../outreach/README.md) | [guestfinder/README](../guestfinder/README.md) |
 | State | First version. Its search is superseded by `guests` | The current approach to finding |
 
 They share settings, the Claude key and the Google sign-in. `guests` imports `outreach.config`,
@@ -44,7 +44,7 @@ You need Python 3.10 or newer, a paid Claude API key and a Google account. You d
    ```
 2. **Add keys:** run `cp .env.example .env` and fill in `ANTHROPIC_API_KEY`. `BRAVE_API_KEY` is optional and
    halves the price of a search. You don't need a `config.yaml`.
-3. **Set up Google:** follow [step 5 of the README](../README.md#5-let-the-program-use-your-gmail-and-google-sheets).
+3. **Set up Google:** follow [step 4 of the README](../README.md#4-let-the-program-use-google-sheets).
    The two programs share one sign-in, so it asks for Gmail access even though `guests` never touches Gmail.
    If you only want `guests`, remove the Gmail line from `SCOPES` in `outreach/google_auth.py` first.
 4. **Sign in and create your Sheet:**

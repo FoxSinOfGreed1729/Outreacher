@@ -22,7 +22,7 @@ from outreach.vetting import normalise_page_text
 
 from .fakes import FACTS, ME, TEMPLATES, FakeClaude, FakeGmail, classification
 
-GUEST = "guest@iit.ac.in"
+GUEST = "guest@college.example"
 
 
 # ---------------------------------------------------------------------------
@@ -124,9 +124,9 @@ def test_sources_linked_by_surname():
 
 
 def test_hidden_emails_are_recognised():
-    page = "Contact: rao [at] iitm [dot] ac [dot] in or a.rao(at)gmail.com"
+    page = "Contact: rao [at] college [dot] example or a.rao(at)gmail.com"
     text = normalise_page_text(page)
-    assert "rao@iitm.ac.in" in text
+    assert "rao@college.example" in text
     assert "a.rao@gmail.com" in text
 
 
@@ -308,11 +308,11 @@ def test_later_schedules_one_nudge(settings, db):
 def test_referral_creates_new_invite(settings, db):
     gmail = FakeGmail()
     pid = emailed_person(db, settings, gmail)
-    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "Please write to my colleague Dr. Sen, sen@iisc.ac.in")
+    gmail.receive(db.person(pid)["gmail_thread_id"], GUEST, "Please write to my colleague Dr. Sen, sen@institute.example")
     claude = FakeClaude({"classifier": [classification("referral", referral_name="Dr. Sen",
-                                                       referral_email="sen@iisc.ac.in")]})
+                                                       referral_email="sen@institute.example")]})
     handler(settings, db, gmail, claude).check_all(FACTS, TEMPLATES)
-    new = db.one("SELECT * FROM people WHERE email = 'sen@iisc.ac.in'")
+    new = db.one("SELECT * FROM people WHERE email = 'sen@institute.example'")
     assert new["stage"] == "shortlisted" and new["referred_by"] == pid
 
     sender = Sender(settings, db, gmail)
@@ -321,7 +321,7 @@ def test_referral_creates_new_invite(settings, db):
     person, kind = sender.next_due()
     assert kind == "referral_first"
     sender.send_first(person, kind, FACTS, TEMPLATES)
-    assert "Dr. A. Rao suggested you" in gmail.sent_to("sen@iisc.ac.in")[0]["body"]
+    assert "Dr. A. Rao suggested you" in gmail.sent_to("sen@institute.example")[0]["body"]
 
 
 def test_bounce_needs_no_ai(settings, db):
@@ -392,7 +392,7 @@ def _verdict(**over):
     """A vetter answer in the current format, with sensible defaults."""
     v = dict(identity="likely", disqualified=False, disqualify_reason="", fit_score=45,
              reason="Relevant but little public speaking.", to_check=[], media_exposure="None found",
-             alternative_speaker="", role="CEO", organisation="Skyroot", evidence=[], appearances=[],
+             alternative_speaker="", role="CEO", organisation="Kite", evidence=[], appearances=[],
              email="", email_source_url="", linkedin_url="", website_url="")
     v.update(over)
     return v
@@ -405,10 +405,10 @@ class _AllFoundSheet:
         _AllFoundSheet.rows = rows
 
 
-def _one_person(db, name="Pawan Kumar"):
+def _one_person(db, name="Tara Example"):
     cid = db.upsert_campaign("Corporate", {"Niche": "Corporate"})
-    _save_found(db, cid, {"name": name, "role": "CEO", "organisation": "Skyroot"},
-                ["https://skyroot.in/about"])
+    _save_found(db, cid, {"name": name, "role": "CEO", "organisation": "Kite"},
+                ["https://kite.example/about"])
     return db.one("SELECT id FROM people WHERE name = ?", (name,))["id"]
 
 
@@ -431,7 +431,7 @@ def test_vetter_records_pages_and_low_scores_stay_visible(settings, db):
 
     push_all_found(db, _AllFoundSheet())
     row = dict(zip(ALL_FOUND_HEADERS, _AllFoundSheet.rows[0]))
-    assert row["Name"] == "Pawan Kumar" and row["Fit score"] == 45 and row["Add to shortlist"] is False
+    assert row["Name"] == "Tara Example" and row["Fit score"] == 45 and row["Add to shortlist"] is False
     assert "Pages opened: 0" in row["Notes"] and "Confirm he is still CEO" in row["To check"]
     assert row["Verified"].startswith("Not confirmed") and row["LinkedIn"].startswith("Not found")
 
@@ -439,8 +439,8 @@ def test_vetter_records_pages_and_low_scores_stay_visible(settings, db):
 def test_unconfirmed_details_never_reject_only_a_different_person_does(settings, db):
     from outreach.vetting import vet_person
 
-    keep = _one_person(db, "Awais Ahmed")
-    drop = _one_person(db, "Uttaran Nayak")
+    keep = _one_person(db, "Nikhil Sample")
+    drop = _one_person(db, "Omkar Sample")
     claude = FakeClaude({"vetter": [_verdict(identity="ambiguous", fit_score=85),
                                     _verdict(identity="different_person", fit_score=70)]})
     claude.last_fetch = {"opened": 0, "failed": 0, "errors": []}
@@ -458,16 +458,16 @@ def test_confirmed_needs_an_opened_page_and_evidence(settings, db):
     assert verification_level("likely", 1, 1) == "partly"
 
     pid = _one_person(db)
-    db.update_person(pid, linkedin_url="https://www.linkedin.com/in/pawan")
+    db.update_person(pid, linkedin_url="https://www.linkedin.com/in/example-tara")
     claude = FakeClaude({"vetter": [_verdict(identity="confirmed", fit_score=80, linkedin_url="",
                                              media_exposure="Two podcasts",
                                              alternative_speaker="Co-founder and CTO",
-                                             evidence=[{"claim": "CEO", "source_url": "https://skyroot.in/about"}])]})
+                                             evidence=[{"claim": "CEO", "source_url": "https://kite.example/about"}])]})
     claude.last_fetch = {"opened": 1, "failed": 0, "errors": []}
     vet_person(db, claude, pid, 3)
     p = db.person(pid)
     assert p["verification"] == "confirmed"
-    assert p["linkedin_url"] == "https://www.linkedin.com/in/pawan"  # not wiped by an empty answer
+    assert p["linkedin_url"] == "https://www.linkedin.com/in/example-tara"  # not wiped by an empty answer
     assert not any("LinkedIn" in x for x in json.loads(p["to_check_json"]))
     from outreach.sync import background
     assert "Could also send: Co-founder and CTO" in background(p) and "Media: Two podcasts" in background(p)
@@ -484,23 +484,23 @@ class _FakeGemini:
 def test_profile_lookup_adds_pages_linkedin_and_website(db):
     from outreach.vetting import look_up_profile
 
-    pid = _one_person(db, "Awais Ahmed")
+    pid = _one_person(db, "Nikhil Sample")
     answer = json.dumps({
-        "company_website": "https://www.pixxel.space", "personal_website": "",
-        "linkedin_url": "https://in.linkedin.com/in/awais-ahmed", "email": "", "email_page": "",
+        "company_website": "https://www.prism.example", "personal_website": "",
+        "linkedin_url": "https://in.linkedin.com/in/example-nikhil", "email": "", "email_page": "",
         "pages": [{"title": "Interview", "url": "https://example.com/interview"},
                   {"title": "bad", "url": "not a url"}]})
-    gemini = _FakeGemini(answer, [SearchSource("https://news.example/pixxel"),
-                                  SearchSource("https://in.linkedin.com/in/awais-ahmed")])
+    gemini = _FakeGemini(answer, [SearchSource("https://news.example/prism"),
+                                  SearchSource("https://in.linkedin.com/in/example-nikhil")])
     look_up_profile(db, gemini, pid)
     p = db.person(pid)
     urls = json.loads(p["source_urls_json"])
-    assert urls[0] == "https://skyroot.in/about"  # pages already known stay first
-    assert "https://news.example/pixxel" in urls and "https://www.pixxel.space" in urls
+    assert urls[0] == "https://kite.example/about"  # pages already known stay first
+    assert "https://news.example/prism" in urls and "https://www.prism.example" in urls
     assert "https://example.com/interview" in urls and "not a url" not in urls
     assert not any("linkedin.com" in u for u in urls)  # LinkedIn is linked, never opened
-    assert p["linkedin_url"] == "https://in.linkedin.com/in/awais-ahmed"
-    assert p["website_url"] == "https://www.pixxel.space"
+    assert p["linkedin_url"] == "https://in.linkedin.com/in/example-nikhil"
+    assert p["website_url"] == "https://www.prism.example"
 
 
 def test_profile_lookup_survives_a_bad_answer(db):
@@ -608,16 +608,16 @@ def test_warm_template_fills_every_field(db):
     templates = {k: {"Key": k, "Subject": sub, "Body": body} for k, sub, body in STARTER_TEMPLATES}
     facts = dict(FACTS, sender_name="Fox", episode_length="60 to 90 minutes",
                  recording_mode="over a video call or in person in Delhi", signature="Fox")
-    pid = _one_person(db, "Bharath Daka")
+    pid = _one_person(db, "Vikram Example")
     claude = FakeClaude({"writer": [dict(
-        greeting_name="Mr. Daka",
-        personal_line="I recently came across your NDTV conversation around Skyroot's launch.",
+        greeting_name="Mr. Example",
+        personal_line="I recently came across your TV conversation around Kite's launch.",
         conversation_topic="about that journey and what it means for India's space sector",
         linkedin_message="Hello")]})
     write_personal_parts(db, claude, pid, facts)
     subject, body = first_email(db.person(pid), facts, templates)
     assert subject == "Would you join Asha on The India Hour?"
-    assert "{" not in body and "Dear Mr. Daka," in body
+    assert "{" not in body and "Dear Mr. Example," in body
     assert "a conversation about that journey and what it means for India's space sector." in body
     assert body.rstrip().endswith("I won't write again.")
 
@@ -650,8 +650,8 @@ def test_template_change_is_not_mistaken_for_your_edit(db):
     from outreach.emailing import preview, render, template_values
 
     new_templates = {k: {"Key": k, "Subject": a, "Body": b} for k, a, b in STARTER_TEMPLATES}
-    pid = _one_person(db, "Bharath Daka")
-    db.update_person(pid, stage="approved", greeting_name="Mr. Daka", personal_line="Old line.")
+    pid = _one_person(db, "Vikram Example")
+    db.update_person(pid, stage="approved", greeting_name="Mr. Example", personal_line="Old line.")
     p = db.person(pid)
     values = template_values(p, FACTS)
     old_cell = (f"Subject: {render(LEGACY_FIRST_SUBJECT, values)}\n\n"
@@ -691,8 +691,8 @@ def test_refresh_never_uses_ai(settings, db):
         def write_activity(self, rows): pass
         def write_all_found(self, rows): pass
 
-    pid = _one_person(db, "Bharath Daka")
-    db.update_person(pid, stage="approved", greeting_name="Mr. Daka", personal_line="A line.")
+    pid = _one_person(db, "Vikram Example")
+    db.update_person(pid, stage="approved", greeting_name="Mr. Example", personal_line="A line.")
     pipe = Pipeline.__new__(Pipeline)
     pipe.s, pipe.db = settings, db
     pipe._claude = pipe._gemini = pipe._gmail = None
@@ -713,14 +713,14 @@ def test_shortlist_keeps_five_strongest_one_per_company(settings, db):
 
     cid = db.upsert_campaign("Corporate", {"Niche": "Corporate"})
     people = [  # name, organisation, fit, verification
-        ("Naga Bharath Daka", "Skyroot Aerospace", 88, "confirmed"),
-        ("Pawan Kumar Chandana", "Skyroot Aerospace Pvt. Ltd.", 85, "unconfirmed"),
-        ("Suyash Singh", "GalaxEye", 80, "confirmed"),
-        ("Srinath Ravichandran", "AgniKul Cosmos", 80, "partly"),
-        ("Rahul Rawat", "Digantara", 80, "unconfirmed"),
-        ("Awais Ahmed", "Pixxel", 78, "partly"),
-        ("Nand Kishore Chaudhary", "Jaipur Rugs", 78, "confirmed"),
-        ("Saahil Goel", "Shiprocket", 77, "partly"),
+        ("Vikram Example", "Kite Aerospace", 88, "confirmed"),
+        ("Tara Example", "Kite Aerospace Pvt. Ltd.", 85, "unconfirmed"),
+        ("Dev Placeholder", "Lantern Imaging", 80, "confirmed"),
+        ("Leela Placeholder", "Ember Rockets", 80, "partly"),
+        ("Kabir Sample", "Compass Orbit", 80, "unconfirmed"),
+        ("Nikhil Sample", "Prism Satellites", 78, "partly"),
+        ("Mohan Testwala", "Loom House", 78, "confirmed"),
+        ("Ira Testwala", "Parcel Post Co", 77, "partly"),
         ("Low Score", "Somewhere", 70, "confirmed"),
     ]
     for name, org, fit, ver in people:
@@ -730,8 +730,8 @@ def test_shortlist_keeps_five_strongest_one_per_company(settings, db):
     settings.shortlist_size, settings.min_fit_score = 5, 75
     shortlist(db, settings)
     chosen = [r["name"] for r in db.all("SELECT name FROM people WHERE stage = 'shortlisted' ORDER BY id")]
-    assert chosen == ["Naga Bharath Daka", "Suyash Singh", "Srinath Ravichandran", "Awais Ahmed",
-                      "Nand Kishore Chaudhary"]
+    assert chosen == ["Vikram Example", "Dev Placeholder", "Leela Placeholder", "Nikhil Sample",
+                      "Mohan Testwala"]
     # A second run adds nobody: the niche is full, and nobody is removed.
     shortlist(db, settings)
     assert db.one("SELECT COUNT(*) AS n FROM people WHERE stage = 'shortlisted'")["n"] == 5
@@ -741,11 +741,11 @@ def test_company_site_confirms_a_person(db, monkeypatch):
     from outreach import confirming, vetting
 
     site = {
-        "https://www.pixxel.space/": '<html><a href="/about-us">About us</a> <a href="/careers">Jobs</a>'
+        "https://www.prism.example/": '<html><a href="/about-us">About us</a> <a href="/careers">Jobs</a>'
                                      '<a href="https://twitter.com/x">Team on X</a></html>',
-        "https://www.pixxel.space/about-us": "<html><script>var x=1;</script><h2>Leadership</h2>"
-                                             "<p>Awais Ahmed</p><p>Founder &amp; CEO</p>"
-                                             "<p>Write to awais@pixxel.space</p></html>",
+        "https://www.prism.example/about-us": "<html><script>var x=1;</script><h2>Leadership</h2>"
+                                             "<p>Nikhil Sample</p><p>Founder &amp; CEO</p>"
+                                             "<p>Write to nikhil@prism.example</p></html>",
     }
 
     class Resp:
@@ -763,20 +763,20 @@ def test_company_site_confirms_a_person(db, monkeypatch):
     monkeypatch.setattr(confirming.requests, "get", fake_get)
     monkeypatch.setattr(vetting.requests, "get", fake_get)
 
-    pid = _one_person(db, "Awais Ahmed")
+    pid = _one_person(db, "Nikhil Sample")
     db.update_person(pid, stage="vetted", fit_score=78, verification="partly",
-                     website_url="https://www.pixxel.space/",
+                     website_url="https://www.prism.example/",
                      to_check_json=["Confirm he is Founder and CEO", "Check the podcast episode"])
     claude = FakeClaude({"confirm": [dict(confirmed=True, role="Founder & CEO",
                                           claim="Listed as Founder & CEO under Leadership",
-                                          source_url="https://www.pixxel.space/about-us",
-                                          email="awais@pixxel.space", resolved=[0])]})
+                                          source_url="https://www.prism.example/about-us",
+                                          email="nikhil@prism.example", resolved=[0])]})
     assert confirming.confirm_on_company_site(db, claude, pid)
     p = db.person(pid)
     assert p["verification"] == "confirmed" and p["role"] == "Founder & CEO"
     assert json.loads(p["to_check_json"]) == ["Check the podcast episode"]
     assert json.loads(p["evidence_json"])[0]["source_url"].endswith("/about-us")
-    assert p["email"] == "awais@pixxel.space" and p["email_verified"] == 1
+    assert p["email"] == "nikhil@prism.example" and p["email_verified"] == 1
     assert "https://twitter.com/x" not in fetched  # other sites are never followed
 
 
@@ -787,8 +787,8 @@ def test_company_site_without_the_name_uses_no_ai(db, monkeypatch):
         text, status_code, headers = "<html><a href='/team'>Team</a> Someone Else</html>", 200, {}
 
     monkeypatch.setattr(confirming.requests, "get", lambda url, **kw: Resp())
-    pid = _one_person(db, "Rahul Rawat")
-    db.update_person(pid, website_url="https://digantara.co.in/", verification="unconfirmed")
+    pid = _one_person(db, "Kabir Sample")
+    db.update_person(pid, website_url="https://compass.example/", verification="unconfirmed")
     assert not confirming.confirm_on_company_site(db, FakeClaude({}), pid)  # FakeClaude({}) fails if called
     p = db.person(pid)
     assert p["verification"] == "unconfirmed" and "Name not found" in p["notes"]

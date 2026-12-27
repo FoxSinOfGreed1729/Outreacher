@@ -1,304 +1,186 @@
-# Outreacher (pilot)
+# Outreacher
 
-> **Paused, and open to experiments.** This repository holds two programs: `outreach`, described on this page, and
-> `guests`, a newer one that only finds people and proves each claim ([guide](guestfinder/README.md)).
->
-> - [Our story](docs/our-story.md): the goal, how Fox and Claude thought it through, and what we learned.
-> - [Developer guide](docs/developer-guide.md): how to run it, how it works, known problems and experiments to try.
+**Name a subject, and get podcast guests worth inviting, with the proof beside each name.**
 
-Outreacher finds podcast guests and invites them by email. You describe the kind of guest you want, and it does the rest:
+You type something like `guests topics "infrastructure"`. The program searches the web, opens the pages it finds, looks for
+people with a real story to tell, and checks what those pages say about them. The results land in a Google Sheet, with
+the sentence and link behind each claim.
 
-1. It finds candidates through Google.
-2. It vets each one using their public pages.
-3. It shows you a shortlist in a Google Sheet.
-4. It emails the people you approve, from your own Gmail, and sends polite follow-ups.
-5. It reads every reply and answers the routine ones itself.
+You don't need to know how to code. You need to be able to copy a command, paste it into a terminal and press Enter.
 
-It alerts you only when someone says **yes** or when a reply needs a person to deal with it.
+> **Good to know first:** this project is paused and shared for anyone who wants to use it or experiment. It works, but
+> it isn't perfect: when we compared them, asking Claude to search directly found better guests. Check every name yourself
+> before you invite anyone. It was also built for a show in India, so it searches for people in India and shows costs in rupees.
 
-This version is built for the first pilot: 5 niches, 10 guests each, 50 emails in total.
+- [Our story](docs/our-story.md): why we built it, what we tried and what we learned.
+- [Developer guide](docs/developer-guide.md): how it works, known problems and experiments to try.
 
----
+## What you need
 
-## How it works
-
-```
-Briefs (Sheet) -> Planner (Claude) -> Finder (Gemini + Google)
-   -> Profile lookup (Gemini + Google) -> Vetter (Claude reads pages)
-   -> Shortlist in the Sheet -> you tick Approve
-   -> Writer adds one personal line -> Sender (Gmail, 15/day, 20-40 min apart)
-   -> Follow-ups on day 4 and day 9 -> Reply handler -> alerts to you
-```
-
-| Part | Tool | What it does |
+| | Why | Cost |
 | --- | --- | --- |
-| Planner | Claude Haiku 5.5 | Turns each niche brief into a guest profile and 15 varied Google searches |
-| Finder | Gemini 3.5 Flash-Lite with Google Search | Runs the searches and lists named people, with the pages they appear on |
-| Profile lookup | Gemini with Google Search | For everyone found, searches their name and company for the company website, their LinkedIn link (from search results only; LinkedIn is never opened), interviews and articles, and a published email |
-| Company-site check | Plain code, plus a small Claude call only when the name is found | For good fits not yet confirmed, downloads the company's homepage and its About, Team, Leadership and News pages, and looks for the person's name. If the page shows their role, they become Confirmed, with the page as evidence. An email written there is kept if it's clearly theirs |
-| Vetter | Claude Haiku 5.5 with web fetch | Opens the best of those pages and scores fit from 0 to 100 as if the information is accurate. Separately says how much it could confirm, and lists anything you should check. Only a clear mismatch with the brief, or a mixed-up identity, leads to a rejection. Past podcasts are shown as information, not required |
-| Email check | Plain code | Downloads the page and confirms the email is really written on it. Unconfirmed emails are never used |
-| Writer | Claude Haiku 5.5 | Writes a respectful greeting ("Dr. Sharma") and one sentence about something real the person did. Everything else is your template |
-| Sender | Gmail API | Sends one email at a time, 10 AM to 6 PM India time, at most 15 a day |
-| Reply handler | Claude Haiku 5.5 plus fixed rules | Sorts each reply and acts on it (see below) |
-| Alerts | Gmail (Telegram optional) | Emails you "CLEAN YES: ..." or "NEEDS YOU: ..." |
+| A computer with Python 3.10 or newer | Runs the program | Free |
+| A Claude API key | The AI that reads pages and judges people | Prepaid. $5 is plenty to start |
+| A Google account | Your results appear in a Google Sheet | Free |
+| A Brave Search key (optional) | Makes each search about half the price | $5 of free credit a month, as of December 2026 |
 
-### What happens to replies
+Our last run found 3 topics and cost about ₹69 (under $1). Every run shows its cost and stops at a limit you choose.
 
-| Reply | What the program does | Alerts you? |
-| --- | --- | --- |
-| Clean yes, or a request for a call | Sends your short holding reply, stops follow-ups | **Yes, at once** |
-| Looks like a yes but the AI is unsure | Sends nothing | Yes |
-| Question | Answers only from your Fact sheet. A second AI check reviews the answer before it's sent | Only if the Fact sheet doesn't cover the question |
-| Busy, try later | Thanks them and sends one nudge on the date they gave | No |
-| No | Sends your thank-you template and closes the conversation | No |
-| Please don't email me | Closes quietly and never emails them again | No |
-| Referral ("write to my colleague...") | Thanks them and adds the colleague to Candidates. Once you approve, the colleague gets an invitation that mentions who referred them | Only if no email was given |
-| Out of office | Moves the next follow-up to after they return | No |
-| Bounce | Marks the address as bad | No |
-| Anything unclear (confidence below 0.85) | Sends nothing | Yes |
+Setup takes about an hour, and you do it once. We use the program on Ubuntu Linux. The Mac and Windows commands below should
+work too, but we haven't tested them.
 
-There are a few more safety rules:
+## Set it up
 
-- Any reply stops the automatic follow-ups to that person.
-- If you reply in a thread yourself from Gmail, the program steps back and never writes to that person again on its own.
-- After 3 automatic replies to the same person, everything from them goes to you.
+### 1. Install the program
 
----
+Open a terminal. On Windows, open **Command Prompt**, not PowerShell. On a Mac, open **Terminal**.
 
-## What it costs
-
-| Item | Cost |
-| --- | --- |
-| Claude API (planning, vetting, writing, replies) | About $2 to $4 for the whole pilot |
-| Gemini API | Searches are free up to 5,000 a month, so you pay only for tokens: about $1 to $2 |
-| Gmail, Google Sheets, Google Cloud | Free |
-| **Upfront** | Load $5 of Claude credit and the minimum Gemini prepayment (₹500). Most of it will be left over |
-
-`outreach status` shows the estimated spend so far.
-
----
-
-## Setup on Ubuntu (about 1 to 2 hours, once)
-
-### 1. Install Python and get the code
+**Ubuntu**
 
 ```bash
 sudo apt update
 sudo apt install -y python3 python3-venv python3-pip git
-python3 --version            # needs 3.10 or newer (Ubuntu 22.04+ is fine)
-
 git clone https://github.com/FoxSinOfGreed1729/Outreacher.git
 cd Outreacher
 python3 -m venv .venv
-source .venv/bin/activate    # run this line every time you open a new terminal
+source .venv/bin/activate
 pip install -e .
-outreach --help              # should list the commands
 ```
 
-_-----JUST FOR MY SETUP----_
+**Mac.** First install [Python](https://www.python.org/downloads/). If your Mac offers to install developer tools when you
+run `git`, accept, then run the command again.
 
 ```bash
-cd Projects
-sudo apt update
-sudo apt install -y python3 python3-venv python3-pip git
-python3 --version            # needs 3.10 or newer (Ubuntu 22.04+ is fine)
-
-git clone git@github.com:FoxSinOfGreed1729/Outreacher.git
+git clone https://github.com/FoxSinOfGreed1729/Outreacher.git
 cd Outreacher
-python3 -m venv .OutreacherVenv
-source .OutreacherVenv/bin/activate    # run this line every time you open a new terminal
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -e .
-outreach --help              # should list the commands
 ```
+
+**Windows.** First install [Python](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads).
+
+```bat
+git clone https://github.com/FoxSinOfGreed1729/Outreacher.git
+cd Outreacher
+py -m venv .venv
+.venv\Scripts\activate
+pip install -e .
+```
+
+Now run `guests --help`. If you see a list of commands, it worked.
+
+> **Each time you open a new terminal**, go back to the folder with `cd Outreacher` and run the `activate` line again.
+> You'll see `(.venv)` at the start of the line when it's on.
 
 ### 2. Get a Claude API key
 
+An API key is a password that lets the program use Claude and charges your account. A normal Claude subscription doesn't include one.
+
 1. Sign in at <https://platform.claude.com>.
-2. Open **Billing**, click **Buy credits**, and add $5. Leave auto-reload off so spending can't go past what you've loaded. $5 covers the whole pilot.
-3. Open **API keys** and click **Create key**.
-4. When asked where you'll use the key, choose **Somewhere else**, even though the program runs on your laptop. The other option signs you in without a key, but this program needs one.
-5. Name the key `outreacher-pilot` and copy it straight away. Claude shows the full key only once.
+2. Open **Billing**, click **Buy credits** and add $5. Leave auto-reload off, so you can't spend more than you've loaded.
+3. Open **API keys** and click **Create key**. If it asks where you'll use the key, choose **Somewhere else**.
+4. Copy the key straight away. You only see it once.
 
-### 3. Get a Gemini API key
+### 3. Put the key in a file called `.env`
 
-1. Sign in at <https://aistudio.google.com> with your Google account.
-2. Click **Get API key**. You can use the default key AI Studio creates (for example `OutreacherPilot`), or click **Create API key**. Copy it.
-3. Next to the key's project, click **Set up billing**, choose India, add a payment method, and prepay the minimum, which was ₹500 in December 2026. The paid tier keeps your prompts out of Google's product training and gives higher rate limits.
-4. Check that the key's project shows **Paid tier** in AI Studio. The Google searches this program runs don't work on the free tier.
-
-### 4. Add your keys and settings
+Make the file by copying the example:
 
 ```bash
-cp .env.example .env
-cp config.example.yaml config.yaml
-nano .env                    # paste both keys after the = signs, then Ctrl+O, Enter, Ctrl+X
+cp .env.example .env         # on Windows: copy .env.example .env
 ```
 
-In `config.yaml`, set `alert_email` if you want alerts sent somewhere other than the sending Gmail. The other defaults match the pilot plan.
+Open it with `nano .env` on Ubuntu, `open -e .env` on a Mac, or `notepad .env` on Windows. Paste your key right after
+`ANTHROPIC_API_KEY=`, with no spaces. Leave `GEMINI_API_KEY` empty. Save and close. In nano, that's Ctrl+O, Enter, Ctrl+X.
 
-### 5. Let the program use your Gmail and Google Sheets
+If you have a [Brave Search key](https://api-dashboard.search.brave.com), paste it after `BRAVE_API_KEY=`. Otherwise leave that
+empty, and the program uses Claude's own web search.
 
-Sign in to each Google site below with **the Gmail account that will send the emails**.
+### 4. Let the program use Google Sheets
 
-1. Go to <https://console.cloud.google.com> and create a project named `outreacher`.
-2. Open **APIs & Services > Library**. Search for **Gmail API** and click **Enable**. Do the same for **Google Sheets API**.
+This is the longest step. You're making your own small Google app, which only you use, so nobody else gets access
+to your account.
+
+1. Go to <https://console.cloud.google.com>, sign in and create a project named `outreacher`.
+2. Open **APIs & Services > Library**. Search for **Google Sheets API** and click **Enable**. Do the same for **Gmail API**.
 3. Open **Google Auth Platform** (it may be called **OAuth consent screen**) and click **Get started**:
-   - App name: `Outreacher pilot`. Support email: your email.
+   - App name: `Outreacher`. Support email: your email.
    - Audience: **External**.
    - Contact email: your email. Accept the policy and click **Create**.
-4. Under **Audience**, leave the status as **Testing**. Under **Test users**, click **Add users** and add your sending Gmail address.
-5. Under **Data access**, click **Add or remove scopes** and add:
-   - `https://www.googleapis.com/auth/gmail.modify`
+4. Under **Audience**, leave the status as **Testing**. Under **Test users**, click **Add users** and add your own Gmail address.
+5. Under **Data access**, click **Add or remove scopes** and add these two:
    - `https://www.googleapis.com/auth/spreadsheets`
-6. Under **Clients**, click **Create client** and choose **Desktop app** as the type. Name it `outreacher-cli` and click **Create**, then **Download JSON**.
-7. Move the downloaded file into the `Outreacher` folder and rename it `credentials.json`:
+   - `https://www.googleapis.com/auth/gmail.modify`
+6. Under **Clients**, click **Create client** and choose **Desktop app**. Name it `outreacher`, click **Create**, then
+   **Download JSON**. Do this straight away, because Google shows the secret only once.
+7. Move the downloaded file into the `Outreacher` folder and rename it to exactly `credentials.json`.
+
+> **Why does it ask for Gmail?** This repository also holds an older program, `outreach`, that sends emails, and the two share
+> one sign-in. `guests` never reads or sends email. If you'd rather not allow it, skip Gmail in steps 2 and 5, and delete the
+> line containing `gmail.modify` inside `SCOPES = [` in `outreach/google_auth.py` before you sign in.
+
+### 5. Sign in and create your Sheet
+
+```bash
+outreach login               # a browser opens: pick your account and click Allow
+guests new-sheet             # creates your Sheet and prints its link
+guests check                 # tests every connection, for a rupee or two
+```
+
+Google warns that the app isn't verified. That's expected, because it's your own app. Click **Continue**.
+
+When `guests check` ends with **Everything works**, you're ready. The Google sign-in lasts 7 days. After that, run `outreach login` again.
+
+## Find your first guests
+
+1. **Describe your show.** Open the Sheet and fill in the **About the show** tab: what the show covers, who listens, what the host
+   likes and what to avoid. The AI reads this before every search, so clear notes give better guests.
+2. **Say who you're looking for.** In the **Niche map** tab, type a niche and a kind of person on an empty row, for example
+   `Infrastructure` and `Engineers who built bridges in remote places`. Tick **Pick** beside it. Up to 4 kinds works best.
+3. **Search.** This takes several minutes. `--limit` stops the run at about that many rupees.
    ```bash
-   mv ~/Downloads/client_secret_*.json ./credentials.json
+   guests topics "infrastructure" --limit 150
    ```
+4. **Read the results.** The niche gets its own tab. Each row has a topic, the best person found for it, their story, the proof and
+   what to check first. Tick **Pick** on the ones you like.
 
-### 6. Sign in and create the Sheet
+Two more commands exist, but we've only tested them offline, so expect surprises:
 
-```bash
-outreach login               # a browser opens: pick your Gmail and click Allow
-outreach init-sheet          # creates "Guest outreach pilot" in your Google Drive
-```
+- `guests map "infrastructure"` suggests kinds of people for step 2.
+- `guests deeper` takes your ticked topics and finds fuller profiles and more people.
 
-Google will warn that the app isn't verified. That's expected for your own app in Testing mode. Click **Continue**.
+The [`guests` guide](guestfinder/README.md) covers every command and option, and how people are checked.
 
-The sign-in lasts **7 days**. When it expires, the program tells you to run `outreach login` again.
+## If something goes wrong
 
-### 7. Fill in the Sheet
-
-Open the link `init-sheet` printed. Then fill in each tab:
-
-- **Fact sheet:** replace every `FILL IN` line. The program won't send anything until they're all filled. These are the only facts the AI may use when it answers questions.
-- **Templates:** edit the emails to sound like you. Keep the `{placeholders}`. `{personal_line}` is the one sentence the AI writes for each person.
-- **Briefs:** starter briefs for the 5 pilot niches are already there. Make them sharper if you like, especially the **Exclude** column.
-
-### 8. Send yourself a test
-
-```bash
-outreach test --to your.other.address@gmail.com
-```
-
-Then:
-
-1. Reply to the test email from that other address. Try "Yes, happy to join, call me Tuesday".
-2. Run `outreach check`.
-3. You should get a holding reply in the thread, and a **CLEAN YES** alert.
-
----
-
-## Running the pilot
-
-The pilot runs in four stages. You check the work after stage 2 and before anything is sent in stage 3. Stage 4 runs on its own.
-
-### Stages 1 and 2: find and vet (no emails)
-
-```bash
-source .venv/bin/activate    # or your own venv name
-outreach niches                     # list niches and their short codes
-outreach find --niche CORP          # one niche, by the Code column in the Briefs tab
-outreach find --niche CORP,DEF      # several niches
-outreach find --all                 # or every niche in the Briefs tab (about 1 hour)
-```
-
-`outreach find` never sends email. It searches Google, vets each person by reading their public pages, and ends with a summary per niche.
-
-- **Candidates tab:** the shortlist: at most `shortlist_size` (5) of the strongest people per niche, all scoring at least `min_fit_score` (75). Strength is the fit score, plus 5 if the vetter confirmed who they are, or minus 10 if it couldn't confirm anything. Only one person per company is picked. A niche can get fewer than 5, because a short strong list beats a padded one. People already in Candidates are never removed.
-- **All found tab:** everyone found, including people below the cut-off or rejected. Each row shows their score, how well it was verified, the vetter's reason, what to check, their LinkedIn and website, and how many pages it managed to open. Tick **Add to shortlist** to move anyone into Candidates. The AI's score is only advice.
-
-The fit score and the verification are separate on purpose. A great founder with little online presence keeps a high score; the **Verified** column then says "Not confirmed" and **To check** lists what to look up (for example "Confirm she is still CEO", or "Check whether the product is original technology or a wrapper"). If our search found no LinkedIn, the LinkedIn cell says "Not found by search: please check". That is a gap in our search, not a mark against the person.
-
-To confirm already-vetted people on their company websites without vetting them again, run `outreach confirm --niche CORP` (almost free). `outreach find` does this step by itself.
-
-To vet the same niche again after a change, add `--revet`. To also redo the searches, add `--replan`.
-
-### Your review: approve, and check the email
-
-In the **Candidates** tab, each row has:
-
-| Column | What it's for |
+| You see | What to do |
 | --- | --- |
-| Fit score, Verified | How good a guest they'd be, and how much of that could be confirmed from pages the vetter opened |
-| Background | Role, the vetter's reasoning, key facts, media exposure, and who else at the company could speak if they can't |
-| To check | Things the vetter couldn't confirm, and sharp questions worth checking before you approve |
-| Approve | Tick to allow this person to be emailed. Leave it unticked to skip them |
-| Your reason (approve or not) | Optional note on why. It's saved so later versions can learn your taste |
-| Email preview | The exact email they'll get, subject line first. **Edit it here to change what is sent** |
-| Email, LinkedIn, Website, Evidence | The confirmed address, links and sources. People without an email get a LinkedIn draft to send by hand |
+| `guests: command not found`, or `not recognized` | Go to the `Outreacher` folder and run the `activate` line from step 1 |
+| `credentials.json not found` | Check the file's name and that it's in the `Outreacher` folder. Windows can hide a second ending, such as `credentials.json.json` |
+| `Not signed in to Google yet`, or `sign-in has expired` | Run `outreach login` |
+| `Access blocked` in the browser | Add your Gmail address under **Test users**, in step 4 |
+| `No Sheet yet` | Run `guests new-sheet` |
+| A Claude error about the key or credit | Check the key in `.env` and your balance at <https://platform.claude.com> |
+| `Nothing is ticked` | Tick **Pick** in the **Niche map** tab |
 
-Then run:
+Still stuck? Copy the error into Claude or another AI and ask what it means. **Remove any keys first.**
 
-```bash
-outreach sync                # saves your ticks, reasons and edited emails; refreshes the Sheet
-outreach refresh             # same, but never uses AI: only fills your latest Fact sheet and template into the previews
-```
+## Keep these private
 
-Edit an email **before** you tick Approve, then run `outreach sync`. That way the edited version is the one that goes out. Nobody gets a first email without your Approve tick, including people suggested through a referral.
+`.env`, `credentials.json` and `token.json` work like passwords. Never share them or paste them into a chat. Git is already set to
+ignore them. If a Claude key ever leaks, delete it at <https://platform.claude.com> and make a new one.
 
-### Stages 3 and 4: send, and handle replies
+The program collects public information about real people. Use it fairly, and follow the privacy rules where you live.
 
-```bash
-outreach run                 # sends approved emails, follows up, answers replies; leave it open
-```
+## What's in this repository
 
-`outreach run` keeps going until you press **Ctrl+C**. Your laptop needs to be on for it to send emails and catch replies, so start it each morning.
-
-- All 50 first emails go out over about 4 days, and follow-ups continue for about 9 days after that.
-- Replies are handled automatically, as described above, and you're alerted for every yes.
-- It re-reads the Sheet every 10 minutes, so new approvals are picked up while it runs.
-
-Useful commands while it runs, in a second terminal:
-
-```bash
-outreach status              # how many emailed, replied, said yes; spend so far
-outreach find --niche HIST --replan   # redo one niche with fresh searches
-```
-
-The **Activity** tab of the Sheet lists every reply and what the program did about it.
-
----
-
-## Troubleshooting
-
-| Message | What to do |
+| Folder | What it is |
 | --- | --- |
-| `Run: outreach login` | The weekly Google sign-in expired. Run `outreach login` |
-| `Fill in these rows of the Fact sheet tab first` | Replace the remaining `FILL IN` text in the Sheet |
-| `Claude rejected the API key` | Check `ANTHROPIC_API_KEY` in `.env` and your credit balance |
-| `Gemini search failed` | Check `GEMINI_API_KEY` in `.env` and that billing is set up in AI Studio |
-| `Unknown setting(s) in config.yaml` | A setting name is misspelled; compare it with `config.example.yaml` |
-| Anything else | Run the same command with `-v` for full details |
+| `guestfinder/` | The `guests` program described here ([guide](guestfinder/README.md)) |
+| `outreach/` | The older program, which finds guests and also emails them ([guide](outreach/README.md)). `guests` uses parts of it, so keep it |
+| `docs/` | [Our story](docs/our-story.md) and the [developer guide](docs/developer-guide.md) |
+| `tests/` | Tests that run offline, without keys or cost |
 
-Keep `.env`, `credentials.json` and `token.json` private. They're listed in `.gitignore`, so they'll never be uploaded to GitHub.
+## License
 
----
-
-## Code map
-
-| File | What's in it |
-| --- | --- |
-| `outreach/cli.py` | The `outreach` command and its subcommands |
-| `outreach/pipeline.py` | Runs each step. A future GUI would call this same class |
-| `outreach/finding.py` | Planner, Finder and duplicate merging |
-| `outreach/vetting.py` | Vetter, contact finder and the email check |
-| `outreach/emailing.py` | Templates, Writer and Sender (pacing and follow-ups) |
-| `outreach/replies.py` | Reply sorting, the safety rules (`decide`) and the actions |
-| `outreach/alerts.py` | Alert emails and optional Telegram |
-| `outreach/sheet.py`, `sync.py` | Google Sheet tabs, starter content and syncing |
-| `outreach/gmail.py`, `google_auth.py` | Gmail sending and reading, Google sign-in |
-| `outreach/llm.py` | Claude and Gemini wrappers with spend tracking |
-| `outreach/db.py` | The local SQLite database (`outreach.db`) |
-| `outreach/config.py` | Loads `config.yaml` and `.env` |
-| `tests/` | Offline tests with fake Gmail and AI (`pip install pytest`, then `pytest`) |
-
-## Upgrades after the pilot
-
-1. Use Sonnet for borderline vetting scores.
-2. Add Claude web search as a second search engine to cross-check results.
-3. Have Gemini watch a video of each guest to judge how they speak.
-4. Send from your own domain.
-5. Run on an always-on server.
-6. Build a web GUI on top of `pipeline.py`, with sign-in for other users.
+[MIT](LICENSE): use it, change it and share it, as long as you keep the license notice.

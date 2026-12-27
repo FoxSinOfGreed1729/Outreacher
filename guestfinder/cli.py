@@ -417,7 +417,7 @@ class State:
     def __init__(self, path: Path):
         """Read the file, if there is one."""
         self.path = path
-        self.values: dict = (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+        self.values: dict = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.exists() else {}
 
     def __getitem__(self, name: str) -> str:
         return self.values.get(name, "")
@@ -425,7 +425,7 @@ class State:
     def save(self, **values) -> None:
         """Change some values and write the file."""
         self.values.update(values)
-        self.path.write_text(yaml.safe_dump(self.values, allow_unicode=True))
+        self.path.write_text(yaml.safe_dump(self.values, allow_unicode=True), encoding="utf-8")
 
     def is_done(self, step: str, niche: str, topic: str) -> bool:
         """Has this step finished for this topic, in the Sheet in use now?"""

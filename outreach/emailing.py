@@ -97,7 +97,7 @@ a template, and should be respectful and gracious rather than matter-of-fact.
 2. personal_line: one or two sentences, in the first person, that pick ONE
    specific, real thing they did (an interview, talk, book, article, company,
    milestone) and respond to it sincerely, e.g. "I recently came across your
-   NDTV conversation around Skyroot's launch, and it was wonderful to hear how
+   TV conversation around Kite Aerospace's launch, and it was wonderful to hear how
    your team has built India's private orbital launch capability from the
    ground up." Use only the evidence given. Do not list several sources, do
    not say things were "widely reported", do not claim the sender has followed
