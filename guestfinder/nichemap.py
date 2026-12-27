@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from .ai import NUMBER, TEXT, AIError, many, record
 from .pages import may_open
-from .research import Researcher, numbered, person_key, unique
+from .research import WORDING, Researcher, numbered, person_key, unique
 from .topics import build_prompt, read_people, topic_key
 
 KINDS = 14  # on a niche's map, counting the ones you typed in yourself
@@ -45,7 +45,9 @@ For each kind:
 - kind: 2 to 6 plain words.
 - covers: one sentence on who is included.
 - search: a natural web search of 4 to 9 words that leads to articles about named people of this kind
-  in India and their stories. No quotation marks, OR or site:."""
+  in India and their stories. No quotation marks, OR or site:.
+
+""" + WORDING
 
 SETTLE = """You settle a map of the kinds of people in a niche, for a podcast team in India that will tick the
 ones it wants. You get a draft list and a numbered list of real people found on web pages.
@@ -97,7 +99,7 @@ def map_niche(work: Researcher, niche: str, existing: list[str]) -> list[dict]:
 
     urls = list(dict.fromkeys(url for found in work.each(look, draft) for url in found))
     people: dict[str, dict] = {}
-    for person in read_people(work, niche, {}, urls):
+    for person in read_people(work, niche, {}, urls)[0]:
         people.setdefault(person_key(person["name"]), person)
     work.say(f"  {len(draft)} searches, read {len(urls)} page(s), found {len(people)} people")
     found = list(people.values())

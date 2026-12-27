@@ -74,6 +74,7 @@ class Settings:
     # --- Secrets (from .env) -------------------------------------------------
     anthropic_api_key: str = ""
     gemini_api_key: str = ""
+    brave_api_key: str = ""  # optional, only for the `guests` program
 
     def path(self, name: str) -> Path:
         """Turn a file name from the settings into a full path."""
@@ -100,4 +101,5 @@ def load_settings(base_dir: str | Path = ".") -> Settings:
     settings = Settings(base_dir=base, **values)
     settings.anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY", "")
     settings.gemini_api_key = os.environ.get("GEMINI_API_KEY", "")
+    settings.brave_api_key = os.environ.get("BRAVE_API_KEY", "").strip()
     return settings

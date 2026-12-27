@@ -1,23 +1,29 @@
 """
-Everything the program asks of Claude goes through here.
+Everything the program pays for goes through here.
 
-``AI.ask``     a question with a fixed answer format (JSON that matches a schema)
-``AI.search``  one web search, returning the pages it found
+``AI.ask``     a question for Claude with a fixed answer format (JSON that matches a schema)
+``AI.search``  one web search, returning the pages it found. It uses Brave Search if there is a
+               BRAVE_API_KEY in .env, and Claude's own web search if there isn't.
 
 It also adds up what the run costs and stops at the limit you set.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import threading
+import time
 from collections import Counter
 from dataclasses import dataclass
 
 import anthropic
+import requests
 
 SEARCH_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 1}
 SEARCH_PRICE = 0.01  # dollars per search
+BRAVE = "https://api.search.brave.com/res/v1/web/search"
+BRAVE_PRICE = 0.005  # dollars per search, December 2026
 RUPEES_PER_DOLLAR = 93  # only for showing the cost; December 2026
 
 
@@ -34,14 +40,16 @@ class Result:
     """One page found by a search."""
     url: str
     title: str
+    about: str = ""  # a short description; only Brave gives one
 
 
 class AI:
     """Claude, with a running total of the cost. Safe to use from several threads."""
 
     def __init__(self, api_key: str, model: str, input_price: float, output_price: float,
-                 limit_rupees: float, client=None):
-        """Prices are dollars per million tokens. Tests pass a stand-in as ``client``."""
+                 limit_rupees: float, brave_key: str = "", client=None, get=requests.get,
+                 pause=time.sleep):
+        """Prices are dollars per million tokens. Tests pass stand-ins for the last three."""
         if not api_key:
             raise StopRun("ANTHROPIC_API_KEY is missing from .env")
         self.client = client or anthropic.Anthropic(api_key=api_key, max_retries=5)
@@ -50,7 +58,18 @@ class AI:
         self.limit = limit_rupees
         self.spent: Counter[str] = Counter()  # dollars for each step
         self.searches = 0
+        self._brave_key, self._get, self._pause = brave_key, get, pause
         self._lock = threading.Lock()
+
+    @property
+    def engine(self) -> str:
+        """Where the searches go."""
+        return "Brave Search" if self._brave_key else "Claude's web search"
+
+    @property
+    def keeps_results(self) -> bool:
+        """May lists of results go in the log? Brave's terms don't allow storing them."""
+        return not self._brave_key
 
     @property
     def rupees(self) -> float:
@@ -71,8 +90,50 @@ class AI:
         except json.JSONDecodeError as exc:
             raise AIError(f"Claude's answer to the {task} step could not be read.") from exc
 
-    def search(self, query: str) -> list[Result]:
-        """Search the web once and return the pages found, best first."""
+    def search(self, query: str, links: bool = False) -> list[Result]:
+        """
+        Search the web once and return the pages found, best first.
+
+        links   True if links will be copied from the results to the Sheet. Brave's terms don't
+                allow that, so these few searches always use Claude's.
+        """
+        return self._brave(query) if self._brave_key and not links else self._claude(query)
+
+    def _brave(self, query: str) -> list[Result]:
+        """One search with Brave, as seen from India."""
+        self._stop_at_limit()
+        for wait in (2, 5, 0):  # a busy or slow moment gets two more tries
+            try:
+                # Without spellcheck, because it "corrects" Indian names.
+                reply = self._get(BRAVE, timeout=20, headers={"X-Subscription-Token": self._brave_key}, params={
+                    "q": " ".join(query.split()[:50])[:400], "country": "IN", "search_lang": "en",
+                    "count": 20, "result_filter": "web", "spellcheck": "false", "text_decorations": "false"})
+                answer = reply.json()
+            except (requests.RequestException, ValueError):
+                problem = "no answer"
+            else:
+                if reply.status_code == 200:
+                    with self._lock:
+                        self.searches += 1
+                        self.spent["web searches"] += BRAVE_PRICE
+                    return [Result(r["url"], html.unescape(r.get("title") or ""),
+                                   html.unescape(r.get("description") or "")[:200])
+                            for r in (answer.get("web") or {}).get("results", [])]
+                code = (answer.get("error") or {}).get("code", "")
+                problem = f"error {reply.status_code} {code}".strip()
+                if reply.status_code in (401, 403) or code == "SUBSCRIPTION_TOKEN_INVALID":
+                    raise StopRun("Brave rejected the search key. Check BRAVE_API_KEY in .env")
+                if reply.status_code == 402 or code == "QUOTA_LIMITED":
+                    raise StopRun("The Brave Search credit has run out. Add credit in the Brave dashboard, or "
+                                  "remove BRAVE_API_KEY from .env to use Claude's search. Then run this again.")
+                if reply.status_code < 500 and reply.status_code != 429:
+                    break
+            if wait:
+                self._pause(wait)
+        raise AIError(f"The Brave search for \"{query}\" failed ({problem}).")
+
+    def _claude(self, query: str) -> list[Result]:
+        """One search with Claude's own web search."""
         messages = [{"role": "user", "content": "Run one web search for exactly this, then reply "
                                                 f"with only the word done:\n{query}"}]
         for _ in range(3):  # a slow search can pause part-way and needs a nudge to go on
@@ -93,11 +154,14 @@ class AI:
             raise AIError(f"The search for \"{query}\" failed ({errors[0]}).")
         return found
 
-    def _send(self, task: str, **request):
-        """Send one request, turn failures into plain messages, and add up the cost."""
+    def _stop_at_limit(self) -> None:
         if self.rupees >= self.limit:
             raise StopRun(f"Reached the spending limit of ₹{self.limit:.0f} for this run. "
                           "Every finished topic is saved. Raise the limit with --limit.")
+
+    def _send(self, task: str, **request):
+        """Send one request, turn failures into plain messages, and add up the cost."""
+        self._stop_at_limit()
         try:
             response = self.client.messages.create(model=self.model, **request)
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:

@@ -6,7 +6,8 @@ Turns a broad niche into specific topics, from what the web shows rather than fr
    people they are. Plain code confirms each name and sentence is on the page.
 3. Group those people into a few topics. A topic needs at least two of them, so an empty
    topic can't get in. Only a group the team named is kept with fewer.
-4. Search once more where a promising or requested topic is still thin, then group again.
+4. Search once more where a requested topic is still thin, and follow the best leads the pages
+   mentioned, such as an award list or a colleague. Then group again.
 
 The people found here are not proven yet. research.py checks them and picks each topic's winner.
 """
@@ -18,7 +19,8 @@ import re
 
 from .ai import NUMBER, TEXT, YES_NO, AIError, many, record
 from .pages import MAX_TEXT, may_open
-from .research import UNTRUSTED, Candidate, Researcher, numbered, person_key, rules_text, unique
+from .research import (LEAD_RULES, LEADS_SCHEMA, UNTRUSTED, WORDING, Candidate, Researcher,
+                       listed_results, numbered, person_key, rules_text, unique)
 from .runlog import RunLog
 
 SEARCHES = 12
@@ -39,13 +41,16 @@ articles about named people and their stories.
 Never search for annual reports, tenders, job openings, stocks or definitions. Don't use quotation
 marks, OR or site:.
 
-For each search give the number of the group it is for, or 0 if there are no groups."""
+For each search give the number of the group it is for, or 0 if there are no groups.
+
+""" + WORDING
 
 PICK_PAGES = """You choose which search results to open. The aim is to discover kinds of people in a niche in
 India, through articles that name real people and tell their stories. Prefer round-ups, profiles,
 interviews and features. Avoid shops, job adverts, courses, tenders, PDFs, stock news and company
 home pages. If the team names groups, open only pages likely to name people in them, shared evenly
 between the groups. Otherwise cover every direction before opening a second page on the same one.
+When several results report the same event or award, choose only one of them.
 Answer with the result numbers, best first."""
 
 READ_PAGE = """You list the real people a web page tells about who fit a niche, for a podcast team in India. Leave
@@ -57,7 +62,8 @@ For each person:
 - name: as written on the page, without rank or title.
 - kind: the kind of person they are, in 2 to 6 words, such as "ISRO scientist turned founder".
 - story: the most striking specific thing they did or lived through, in one short sentence.
-- quote: one full sentence copied exactly from the page that shows this. Do not change a word.""" + UNTRUSTED
+- quote: one full sentence copied exactly from the page that shows this. Do not change a word.""" \
+    + LEAD_RULES + UNTRUSTED
 
 GROUP = """You help a podcast team in India decide where to look for guests. You get a niche and a numbered
 list of real people found on web pages. Group them into specific topics the team can choose from.
@@ -85,8 +91,11 @@ For each topic, in plain and short English:
   listed twice under different spellings, give only one of the numbers.
 - groups: the numbers of the team's groups it belongs to, usually one. Empty if there are none.
 
-more_searches: up to 5 further searches, first for groups with fewer than 3 people, then for promising
-topics that are still thin. Empty if nothing is missing."""
+more_searches: up to 5 further searches, first for groups with fewer than 3 people. Then follow the
+leads most likely to bring up more people with strong stories, such as an award list or a colleague
+the pages mentioned. Then promising topics that are still thin. Empty if nothing is missing.
+
+""" + WORDING
 
 MATCH = """A podcast team is looking for certain groups of people. You get the numbered groups and the
 numbered winners that were found. For each winner, list every group they really belong to. Being in a
@@ -95,7 +104,8 @@ related field is not enough. Leave out a winner who belongs to none."""
 SCHEMAS = {
     "plan topics": record(searches=many(record(group=NUMBER, search=TEXT))),
     "pick topic pages": record(numbers=many(NUMBER)),
-    "read topic page": record(people=many(record(name=TEXT, kind=TEXT, story=TEXT, quote=TEXT))),
+    "read topic page": record(people=many(record(name=TEXT, kind=TEXT, story=TEXT, quote=TEXT)),
+                              leads=LEADS_SCHEMA),
     "group topics": record(topics=many(record(topic=TEXT, covers=TEXT, people=many(NUMBER),
                                               groups=many(NUMBER))),
                            more_searches=many(TEXT)),
@@ -132,7 +142,8 @@ def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
         urls = _pick(work, prompt, found)
         opened.update(urls)
         before = len(people)
-        for person in read_people(work, niche, brief, urls):
+        new, leads = read_people(work, niche, brief, urls)
+        for person in new:
             people.setdefault(person_key(person["name"]), person)
         work.say(f"  {len(searches)} searches, looked at {len(urls)} page(s), "
                  f"found {len(people) - before} new people")
@@ -142,6 +153,7 @@ def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
                            for i, p in enumerate(people.values(), 1))
         try:
             grouped = _ask(work, "group topics", GROUP, f"{today}{prompt}\n\nPeople found:\n{listed}"
+                           "\n\nLeads the pages mentioned:\n" + ("\n".join(leads) or "none") +
                            f"\n\nSuggest up to {count + SPARE} topics. The first {count} matter most.")
         except AIError:
             if not grouped["topics"]:
@@ -149,7 +161,7 @@ def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
             break  # keep the first grouping rather than lose the run
         # A group that has no topic yet is searched again, whatever the AI suggests.
         used = {n for t in grouped["topics"] for n in t["groups"]}
-        empty = [f"{g} profile" for n, g in enumerate(brief["groups"], 1) if n not in used]
+        empty = [f"stories of famous {g} in India" for n, g in enumerate(brief["groups"], 1) if n not in used]
         searches = [s for s in empty + grouped["more_searches"] if s.strip()][:max(5, len(empty))]
         work.log.add("people to topics", f"{len(people)} people",
                      f"{len(grouped['topics'])} topics suggested",
@@ -169,7 +181,7 @@ def _shared(planned: list[dict], groups: list[str]) -> list[str]:
     searches = [p["search"] for p in planned if p["search"].strip()]
     for number, group in enumerate(groups, 1):
         have = sum(p["group"] == number for p in planned)
-        searches += [group, f"{group} interview story"][:max(0, 2 - have)]
+        searches += [f"{group} India life story", f"{group} look back on their work"][:max(0, 2 - have)]
     return searches
 
 
@@ -191,23 +203,26 @@ def _pick(work: Researcher, prompt: str, results: list) -> list[str]:
     results = results[:100]
     if len(results) <= PAGES:
         return [r.url for r in results]
-    listed = "\n".join(f"{i}. {r.title} | {r.url}" for i, r in enumerate(results, 1))
-    answer = _ask(work, "pick topic pages", PICK_PAGES, f"{prompt}\n\nSearch results:\n{listed}\n\n"
-                  f"Choose up to {PAGES}.", effort="low")
+    answer = _ask(work, "pick topic pages", PICK_PAGES, f"{prompt}\n\nSearch results:\n"
+                  f"{listed_results(results)}\n\nChoose up to {PAGES}.", effort="low")
     return work.picked("for topics", results, numbered(answer["numbers"], results)[:PAGES])
 
 
-def read_people(work: Researcher, niche: str, brief: dict, urls: list[str]) -> list[dict]:
-    """Open pages and list the people in them. Names and sentences not on the page are dropped."""
-    def read(url: str) -> list[dict]:
+def read_people(work: Researcher, niche: str, brief: dict, urls: list[str]) -> tuple[list[dict], list[str]]:
+    """Open pages and list the people in them, and the leads they mention. Anything that isn't on
+    the page is dropped."""
+    def read(url: str) -> tuple[list[dict], list[str]] | None:
         page = work.reader.open(url)
         if not page:
-            return []
+            return None
         answer = _ask(work, "read topic page", READ_PAGE,
                       f"Niche: {niche}\n{_brief_text(brief)}\n\nPage: {page.title}\n\n"
                       f"{page.text[:MAX_TEXT]}", effort="low")
-        return [{**p, "url": url} for p in work.on_page(page, answer["people"])]
-    return [person for people in work.each(read, urls) for person in people]
+        return ([{**p, "url": url} for p in work.on_page(page, answer["people"])],
+                work.leads_on(page, answer["leads"]))
+    pages = work.each(read, urls)
+    return ([person for people, _ in pages for person in people],
+            list(dict.fromkeys(lead for _, leads in pages for lead in leads)))
 
 
 def _topics(grouped: list[dict], people: list[dict], groups: list[str],
