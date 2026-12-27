@@ -16,6 +16,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+import traceback
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -28,6 +31,7 @@ from outreach.google_auth import LoginNeeded, get_credentials
 from .ai import RUPEES_PER_DOLLAR, AI, AIError, StopRun
 from .pages import Reader
 from .research import Candidate, Person, Researcher, person_key
+from .runlog import LOG_FOLDER, RunLog, send_leftovers, version
 from .sheet import BRIEF_TAB, NOT_PROVEN, SheetError, ShortlistSheet, TopicSheet, sheet_id_from
 from .topics import find_topics, match_groups, topic_key
 
@@ -107,17 +111,47 @@ def _run(args) -> None:
     if args.command == "check":
         _check(settings, sheet)
     elif args.command == "topics":
-        _topics(settings, state, sheet, args)
+        with _logged(settings, sheet, args) as log:
+            _topics(settings, state, sheet, args, log)
     elif args.command == "picked":
         topics = sheet.picked()
         for topic in topics:
             print(f"- {topic['niche']}: {topic['topic']} ({topic['person'] or 'no winner yet'})")
         print(f"\n{len(topics)} ticked: {sheet.link}")
     elif args.command == "deeper":
-        _deeper(settings, state, sheet, args)
+        with _logged(settings, sheet, args) as log:
+            _deeper(settings, state, sheet, args, log)
 
 
-def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
+@contextmanager
+def _logged(settings: Settings, sheet: TopicSheet, args) -> Iterator[RunLog]:
+    """Keep a log of a run, and send it to the Sheet however the run ends."""
+    folder = settings.path(LOG_FOLDER)
+    send_leftovers(folder, sheet)
+    log = RunLog(f"{datetime.now():%d %b %Y, %H:%M}", folder)
+    options = [f"{name}: {value}" for name, value in vars(args).items() if name != "command"]
+    log.add("START", f"guests {args.command}", f"version {version()}",
+            [*options, f"model: {settings.claude_model}"])
+    try:
+        yield log
+        log.add("END", f"guests {args.command}", "finished")
+    except BaseException as exc:  # including Ctrl+C; it is only noted here and goes on up
+        where = traceback.extract_tb(exc.__traceback__)[-3:]
+        log.add("STOPPED", type(exc).__name__, exc,
+                [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in where])
+        raise
+    finally:
+        log.send(sheet)
+
+
+def _start(settings: Settings, sheet: TopicSheet, args, log: RunLog) -> Researcher:
+    """Connect to Claude and get ready to research."""
+    ai = _ai(settings, args.limit)
+    log.cost = lambda: ai.rupees
+    return Researcher(ai, Reader(log=log), sheet.about_show(), log=log)
+
+
+def _topics(settings: Settings, state: State, sheet: TopicSheet, args, log: RunLog) -> None:
     """Find topics on the web, then the winner of each, and add them to the niche's tab."""
     tab = sheet.niche_tab(args.niche)
     existing = sheet.topics()
@@ -126,20 +160,23 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
                          f"Sheet, for example to {tab} old, and run this again. A new {tab} tab is made.")
     brief = sheet.brief(tab)
     print(_describe(tab, brief))
-    work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
+    log.add("brief", tab, _describe(tab, brief),
+            [f"{name}: {line}" for name, lines in brief.items() for line in lines])
+    work = _start(settings, sheet, args, log)
     # Going on with a tab skips who is already in it or failed. A niche started again skips nobody.
     skip = {person_key(t["person"]) for t in existing if t["niche"] == tab and t["person"]}
     if tab in sheet.niches():
         skip |= {person_key(name) for name in sheet.failed(tab)}
-    run = f"{datetime.now():%d %b %Y, %H:%M}"
     saved: list[dict] = []
     try:
         topics = find_topics(work, tab, args.count, existing, brief)
+        log.send(sheet)
         if not topics:
             print("No new topics were found that fit the brief and aren't in the Sheet already.")
         for topic in topics:
             if len(saved) == args.count:
-                break
+                log.add("spare topic", topic["topic"], "not needed, there are enough topics")
+                continue
             print(f"\n[{len(saved) + 1} of {args.count}] {topic['topic']}: {topic['covers']}", flush=True)
             try:
                 proven, failed = work.find_best({**brief, **topic}, 1, rounds=2, check=args.check,
@@ -148,10 +185,13 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
                 raise
             except AIError as exc:
                 print(f"  Skipped this topic: {exc}")
+                log.add("ERROR", topic["topic"], "topic skipped", exc)
                 continue
-            sheet.add_record([_record(p, place, run, tab) for place, p in enumerate(proven)]
-                             + [_record(p, -1, run, tab) for p in failed])
+            sheet.add_record([_record(p, place, log.run, tab) for place, p in enumerate(proven)]
+                             + [_record(p, -1, log.run, tab) for p in failed])
             skip |= {person_key(p.name) for p in failed + proven[:1]}
+            log.add("winner", topic["topic"], proven[0].name if proven else "NOBODY PROVEN, topic left out")
+            log.send(sheet)
             if not proven:
                 print("  Nobody could be proven, so this topic is left out.")
                 continue
@@ -165,9 +205,9 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
             if proven[1:]:
                 print(f"  Also proven: {', '.join(p.name for p in proven[1:])}")
             print(f"  Run cost so far: about ₹{work.ai.rupees:.0f}", flush=True)
-        _say_groups(work, brief["groups"], saved)
+        _say_groups(work, brief["groups"], saved, log)
     except StopRun:
-        _say_groups(None, brief["groups"], saved)
+        _say_groups(None, brief["groups"], saved, log)
         raise
     finally:
         _summary(work.ai, work.reader, f"{len(saved)} topic(s) added to the {tab} tab, each with a winner",
@@ -184,7 +224,7 @@ def _describe(niche: str, brief: dict[str, list[str]]) -> str:
             f"thing(s) that must be true, {len(brief['never'])} to leave out")
 
 
-def _say_groups(work: Researcher | None, groups: list[str], saved: list[dict]) -> None:
+def _say_groups(work: Researcher | None, groups: list[str], saved: list[dict], log: RunLog) -> None:
     """Say who was found for each group in the brief, so none is dropped silently.
 
     Without ``work``, because the run has reached its limit, it goes by the topics' own groups.
@@ -202,10 +242,12 @@ def _say_groups(work: Researcher | None, groups: list[str], saved: list[dict]) -
     print("\nWinners for each group:")
     for group, found in zip(groups, matches):
         names = [saved[i]["person"] for i in dict.fromkeys(found)]
-        print(f"- {group}: {', '.join(names) or 'NO STRONG WINNER'}")
+        winners = ", ".join(names) or "NO STRONG WINNER"
+        print(f"- {group}: {winners}")
+        log.add("group", group, winners)
 
 
-def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
+def _deeper(settings: Settings, state: State, sheet: TopicSheet, args, log: RunLog) -> None:
     """For each ticked topic, profile its winner and find more people."""
     ticked = sheet.picked()
     if not ticked:
@@ -215,7 +257,7 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
     if not state["shortlist_id"]:
         state.save(shortlist_id=shortlist.create())
         print(f"Created the Guest shortlist Sheet: {shortlist.link}")
-    work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
+    work = _start(settings, sheet, args, log)
     done = {person_key(p["person"]) for p in shortlist.people()}
     skip = done | {person_key(p["person"]) for p in ticked + shortlist.unproven()}
     skip |= {person_key(name) for niche in {t["niche"] for t in ticked} for name in sheet.failed(niche)}
@@ -226,6 +268,8 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
     try:
         for number, topic in enumerate(ticked, 1):
             print(f"\n[{number} of {len(ticked)}] {topic['topic']}", flush=True)
+            log.send(sheet)
+            log.add("topic", topic["topic"], f"winner: {topic['person'] or 'none yet'}")
             again = state.is_done("deepened", topic["niche"], topic["topic"])
             # Start with the people already proven for this topic: the winner, then the others.
             ready = _proven_before(work, state, topic, 0 if again else args.people)
@@ -255,6 +299,7 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
                 raise
             except AIError as exc:
                 print(f"  Left this topic for the next run: {exc}")
+                log.add("ERROR", topic["topic"], "left for the next run", exc)
                 continue
             shortlist.add_unproven([_row(p) for p in failed])
             for person in proven[:want]:
@@ -299,6 +344,7 @@ def _check_again(work: Researcher, row: dict) -> Person:
 
 def _check(settings: Settings, sheet: TopicSheet) -> None:
     """Try each part once, so a problem shows up before a long run."""
+    print(f"Version: {version()}")
     print(f"Google Sheet: working. Niches: {', '.join(sheet.niches()) or 'none yet'}")
     for niche in sheet.briefs():
         print(_describe(niche, sheet.brief(niche)))
@@ -388,6 +434,9 @@ def _record(person: Person, place: int, run: str, niche: str) -> dict:
 
 def _summary(ai: AI, reader: Reader, result: str, link: str) -> None:
     """The last lines of a run: what was added, what it cost, and how many pages opened."""
+    reader.log.add("summary", result, f"{ai.searches} searches, {reader.opened} pages opened"
+                   + _failures(reader), [f"{step}: ₹{cost * RUPEES_PER_DOLLAR:.1f}"
+                                         for step, cost in ai.spent.most_common()])
     steps = ", ".join(f"{step} ₹{cost * RUPEES_PER_DOLLAR:.0f}" for step, cost in ai.spent.most_common(4))
     print(f"\n{result}. Cost: about ₹{ai.rupees:.0f} for {ai.searches} searches and the reading.\n"
           f"Biggest costs: {steps or 'none'}\nPages: {reader.opened} opened{_failures(reader)}\n{link}")

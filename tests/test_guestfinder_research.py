@@ -18,7 +18,8 @@ from guestfinder import cli
 from guestfinder.ai import AI, AIError, Result, StopRun
 from guestfinder.pages import Page, Reader, may_open, read_html, same_article
 from guestfinder.research import Candidate, Person, Researcher
-from guestfinder.sheet import BRIEF_FIELDS, BRIEF_TAB, OLD_TOPIC_FIELDS, RECORD_TAB, ShortlistSheet, TopicSheet
+from guestfinder.runlog import LOG_FOLDER, RunLog, send_leftovers
+from guestfinder.sheet import BRIEF_FIELDS, BRIEF_TAB, LOG_TAB, OLD_TOPIC_FIELDS, RECORD_TAB, ShortlistSheet, TopicSheet
 from guestfinder.topics import find_topics
 from tests.test_guestfinder import SHEET_ID, FakeSheets, listed
 
@@ -296,7 +297,8 @@ def topic_ai(*groups, more=()):
         return {"people": [dict(name=n, kind="k", story="s", quote=q) for n, q in real if q in prompt]
                 + [dict(name="Made Up", kind="k", story="s", quote="Nobody wrote this sentence.")]}
     asks = [list(more), []]
-    return FakeAI(plan_topics={"searches": ["ISRO founders", "bomb disposal officers"]},
+    return FakeAI(plan_topics={"searches": [
+        dict(group=1, search="ISRO founders"), dict(group=1, search="bomb disposal officers")]},
                   read_topic_page=read, group_topics=lambda _: {
                       "topics": list(groups), "more_searches": asks.pop(0) if asks else []})
 
@@ -452,7 +454,7 @@ def program(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "TopicSheet", lambda creds, sid="": TopicSheet(creds, sid, api=finder))
     monkeypatch.setattr(cli, "ShortlistSheet", lambda creds, sid="": ShortlistSheet(creds, sid, api=shortlist))
     monkeypatch.setattr(cli, "AI", lambda *a: ai)
-    monkeypatch.setattr(cli, "Reader", lambda: Reader(get=FakeWeb(TOPIC_WEB)))
+    monkeypatch.setattr(cli, "Reader", lambda log=None: Reader(get=FakeWeb(TOPIC_WEB), log=log))
     assert cli.main(["connect", SHEET_ID]) == 0
     return NS(finder=finder.tabs, shortlist=shortlist, ai=ai)
 
@@ -490,10 +492,11 @@ def test_topics_with_a_winner_then_ticks_then_deeper(program, finds, capsys):
     assert json.dumps(program.finder["OLD_Defence"]) == old
 
     rows[1][0] = True
-    before = json.dumps(program.finder)
+    before = json.dumps({k: v for k, v in program.finder.items() if k != LOG_TAB})
     assert cli.main(["picked"]) == 0 and "(Arun Desai)" in capsys.readouterr().out
     assert cli.main(["deeper"]) == 0
-    assert json.dumps(program.finder) == before  # the deeper search only writes to its own Sheet
+    # Apart from the log, the deeper search only writes to its own Sheet.
+    assert json.dumps({k: v for k, v in program.finder.items() if k != LOG_TAB}) == before
     assert [row[1] for row in program.shortlist.tabs["Bomb disposal experts"]] == ["Person", "Arun Desai"]
     plan = [p for step, p in program.ai.asked if step == "plan"][-1]
     assert "Find more like them:\n- Arun Desai" in plan
@@ -611,3 +614,60 @@ def test_a_ticked_topic_of_your_own_gets_people_too(program, capsys):
     program.ai.found = [Result(u, "News") for u in WEB]
     assert cli.main(["deeper"]) == 0
     assert program.shortlist.tabs["Bomb disposal experts"][1][1] == "Arun Desai"
+
+
+# --- the log ------------------------------------------------------------------------------------
+def logged(program):
+    """The Run log as (step, what, result, details)."""
+    return [tuple(row[2:6]) for row in program.finder[LOG_TAB][1:]]
+
+
+def test_the_log_shows_what_a_run_did_and_did_not_do(program, finds):
+    TOPIC_WEB["https://blocked.example/x"] = 403
+    program.ai.found = [Result(u, "News") for u in TOPIC_WEB]
+    program.ai.answers["match groups"] = {"matches": [dict(group=1, winner=1)]}
+    try:
+        assert finds(group("Bomb disposal", groups=[1]), group("Elsewhere"), brief=["Officers\nPhD scholars"]) == 0
+    finally:
+        del TOPIC_WEB["https://blocked.example/x"]
+    lines = logged(program)
+    steps = {}
+    for step, what, result, details in lines:
+        steps.setdefault(step, []).append(f"{what} | {result} | {details}")
+    assert lines[0][0] == "START" and "version" in lines[0][2] and lines[-1][0] == "END"
+    assert "groups: PhD scholars" in steps["brief"][0]
+    assert any("PhD scholars |" in s for s in steps["search"])  # the AI planned none for this group
+    assert any("blocked.example/x | NOT OPENED" in s for s in steps["page"])
+    assert any("DROPPED Made Up: name not on the page" in s for s in steps["names on a page"])
+    assert any("Elsewhere | DROPPED: outside the groups" in s for s in steps["topic"])
+    assert any("Anita Rao | NOT PROVEN: only one page" in s for s in steps["person"])
+    assert "PhD scholars | NO STRONG WINNER | " in steps["group"]
+    assert "web searches" in steps["summary"][0]
+    assert program.finder[LOG_TAB][1][0] == program.finder[RECORD_TAB][1][0]  # the same run name
+
+
+def test_a_crash_leaves_its_log_without_keys(program, finds, tmp_path):
+    def crash(_):
+        raise ValueError("bad key sk-ant-api03-abc_DEF-123")
+    program.ai.answers["check person"] = crash
+    with pytest.raises(ValueError):
+        finds(group("Bomb disposal"))
+    step, what, result, _ = logged(program)[-1]
+    assert (step, what, result) == ("STOPPED", "ValueError", "bad key [hidden]")
+    files = list((tmp_path / LOG_FOLDER).glob("*.jsonl"))
+    assert len(files) == 1 and "abc_DEF" not in files[0].read_text()
+
+
+def test_lines_that_could_not_be_sent_go_with_the_next_run(tmp_path, capsys):
+    sent = []
+
+    def fail(_lines):
+        raise OSError("no internet")
+    log = RunLog("run 1", tmp_path)
+    log.add("page", "a")
+    log.send(NS(add_log=fail))
+    assert "It is kept in" in capsys.readouterr().out and len(log.lines) == 1
+    log.path.open("a").write('{"run": "cut o')
+    for _ in range(2):  # the second time there is nothing left to send
+        send_leftovers(tmp_path, NS(add_log=sent.extend))
+    assert [line["subject"] for line in sent] == ["a"]

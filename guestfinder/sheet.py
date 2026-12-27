@@ -10,6 +10,7 @@ Guest finder (``TopicSheet``)
                      proven person found for it, and a second winner if there was one.
     Search record    everyone the topic runs checked, proven or not, run by run, to help improve
                      the search.
+    Run log          every search, page, name and decision, for the same purpose.
 
 Guest shortlist (``ShortlistSheet``)
     One per topic    the deeper search: a fuller profile of each person.
@@ -31,6 +32,7 @@ from googleapiclient.discovery import build
 SHOW_TAB = "About the show"
 BRIEF_TAB = "Search brief"
 RECORD_TAB = "Search record"
+LOG_TAB = "Run log"
 
 # Column header in the Sheet -> field name in the program.
 TOPIC_FIELDS = {
@@ -85,6 +87,15 @@ RECORD_FIELDS = {
     "Found through this search": "found_by",
     "Your notes": "notes",
 }
+LOG_FIELDS = {
+    "Run": "run",
+    "Time": "time",
+    "Step": "step",
+    "What": "subject",
+    "Result": "result",
+    "Details": "detail",
+    "Cost so far (₹)": "cost",
+}
 NOT_PROVEN = "Not proven"  # the result of someone who failed a check
 UNPROVEN_FIELDS = {
     "Person": "person",
@@ -107,6 +118,7 @@ TOPIC_WIDTHS = [50, 190, 240, 150, 260, 360, 260, 420, 280, 200]  # column width
 SHORTLIST_WIDTHS = [50, 170, 280, 360, 340, 340, 300, 280, 420, 200]
 BRIEF_WIDTHS = [120, 360, 360, 360]
 RECORD_WIDTHS = [130, 100, 180, 150, 120, 300, 340, 360, 260, 200]
+LOG_WIDTHS = [130, 70, 150, 340, 260, 560, 90]
 UNPROVEN_WIDTHS = [170, 170, 340, 300, 380, 200]
 SHOW_WIDTHS = [190, 640]
 ROWS = 1000  # rows in a new tab
@@ -293,7 +305,7 @@ class TopicSheet(_Book):
         wanted = " ".join(niche.split())
         for name in self._tab_names():
             if name.lower() == wanted.lower():
-                if name in (SHOW_TAB, BRIEF_TAB, RECORD_TAB):
+                if name in (SHOW_TAB, BRIEF_TAB, RECORD_TAB, LOG_TAB):
                     raise SheetError(f"{name} is not a niche.")
                 return name
         if not wanted or len(wanted) > 50 or re.search(r"[\[\]*?/\\:]", wanted):
@@ -308,6 +320,17 @@ class TopicSheet(_Book):
     def add_record(self, people: list[dict]) -> None:
         """Add everyone who was checked to the record. Earlier runs stay above them."""
         self._add_rows(RECORD_TAB, RECORD_FIELDS, RECORD_WIDTHS, people)
+
+    def add_log(self, lines: list[dict]) -> None:
+        """Add lines to the run log. It grows long, so Google is asked to add the rows it needs."""
+        if not lines:
+            return
+        if LOG_TAB not in self._tab_names():
+            self._add_tab(LOG_TAB, LOG_FIELDS, LOG_WIDTHS)
+        _run(self.api.values().append(
+            spreadsheetId=self.sheet_id, range=f"{_quoted(LOG_TAB)}!A1", valueInputOption="RAW",
+            insertDataOption="OVERWRITE",
+            body={"values": [[line.get(field, "") for field in LOG_FIELDS.values()] for line in lines]}))
 
 
 class ShortlistSheet(_Book):

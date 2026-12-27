@@ -57,6 +57,10 @@ reads before every search, and the **Search brief** tab. If Google says the sign
   other tabs don't count as repeats, and everyone can be considered again.
 - **Improve the search:** the **Search record** tab lists everyone each topics run checked, with the
   result, the reason, the pages read and the search that found them. New runs go below older ones.
+- **See everything a run did:** the **Run log** tab has each search and its results, pages opened or
+  blocked, names found and dropped, how topics were formed, errors and costs. It is kept even if the
+  run stops halfway, with a copy in `guestfinder-logs/` on your computer. Keys are blanked out. Delete
+  old rows whenever you like.
 
 | Option | For | Meaning |
 | --- | --- | --- |
@@ -69,7 +73,7 @@ reads before every search, and the **Search brief** tab. If Google says the sign
 ## How it finds topics
 
 Topics come from the web, not from the AI's memory. The program searches the niche about 12 ways,
-sharing the searches between your groups. It opens up to 20 pages, lists the real people they tell
+with at least two searches for each of your groups. It opens up to 20 pages, lists the real people they tell
 about, and groups those people into topics. Then it searches again for topics that are still thin.
 Plain code confirms that each person is really on the page. A topic needs at least two real people,
 unless it is the only one for a group in your brief.

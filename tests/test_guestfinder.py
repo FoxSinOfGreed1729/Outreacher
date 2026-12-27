@@ -40,7 +40,7 @@ class FakeSheets:
         return NS(execute=lambda **_: {"replies": replies})
 
     def values(self):
-        return NS(get=self._get, update=self._update)
+        return NS(get=self._get, update=self._update, append=self._append)
 
     def _get(self, spreadsheetId, range):
         tab, cell = re.fullmatch(r"'(.+)'(?:!A1:([A-Z])1)?", range).groups()
@@ -48,6 +48,11 @@ class FakeSheets:
                 for row in self.tabs[tab.replace("''", "'")]]
         rows = [rows[0][:ord(cell) - 64]] if cell and rows else rows
         return NS(execute=lambda **_: {"values": rows} if rows else {})
+
+    def _append(self, spreadsheetId, range, valueInputOption, insertDataOption, body):
+        assert valueInputOption == "RAW"
+        self.tabs[re.fullmatch(r"'(.+)'!A1", range)[1]] += body["values"]
+        return NS(execute=lambda **_: {})
 
     def _update(self, spreadsheetId, range, valueInputOption, body):
         assert valueInputOption == "RAW"

@@ -20,6 +20,8 @@ from urllib.robotparser import RobotFileParser
 
 import requests
 
+from .runlog import RunLog
+
 AGENT = "GuestFinder"
 HEADERS = {"User-Agent": f"Mozilla/5.0 (X11; Linux x86_64) {AGENT}/1.0"}
 NEVER_OPEN = ("linkedin.com", "youtube.com", "youtu.be", "facebook.com", "instagram.com", "x.com",
@@ -78,8 +80,9 @@ class Page:
 class Reader:
     """Opens pages, remembers them for the run, and counts what could not be opened."""
 
-    def __init__(self, get=requests.get, pause=time.sleep):
+    def __init__(self, get=requests.get, pause=time.sleep, log: RunLog | None = None):
         """Tests pass stand-ins for ``get`` and ``pause``."""
+        self.log = log or RunLog()
         self._get, self._pause = get, pause
         self._pages: dict[str, Page | None] = {}
         self._robots: dict[str, RobotFileParser | None] = {}
@@ -99,6 +102,9 @@ class Reader:
                 self.opened += page is not None
                 if problem:
                     self.failed[problem] += 1
+                self.log.add("page", url, f"NOT OPENED: {problem}" if problem else "opened",
+                             f"{page.title} | {len(page.text)} characters, {page.published or 'no date'}"
+                             if page else "")
         return page
 
     def _load(self, url: str) -> tuple[Page | None, str]:
