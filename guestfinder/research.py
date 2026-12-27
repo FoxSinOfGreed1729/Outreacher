@@ -173,18 +173,20 @@ class Researcher:
         self.today = today or date.today()
 
     # --- the topic ------------------------------------------------------------
-    def find_best(self, topic: dict, want: int, rounds: int, skip: set[str], liked: list[str] = (),
-                  known: list[Candidate] = ()) -> tuple[list[Person], list[Person]]:
+    def find_best(self, topic: dict, want: int, rounds: int, check: int, skip: set[str],
+                  liked: list[str] = (), known: list[Candidate] = ()) -> tuple[list[Person], list[Person]]:
         """
         Find the best people for a topic. Returns (proven people, best first, and those who failed).
         More people are checked than wanted, so the best is chosen on proven stories, not promises.
 
         want    stop searching once this many are proven, or when ``rounds`` run out
+        check   how many people to check in each round, so there is a choice
         skip    normalised names that are already in the Sheet
         liked   short descriptions of people the team ticked, to find more like them
-        known   people already seen on pages about this topic, considered with the new ones
+        known   people already seen on pages about this topic. If there are enough to check, the
+                first round uses them and searches for nobody new.
         """
-        checked = list(self._find_people(topic, want, rounds, skip, liked, known))
+        checked = list(self._find_people(topic, want, rounds, check, skip, liked, known))
         proven = [p for p in checked if not p.failed]
         return self._rank(topic, proven, liked), [p for p in checked if p.failed]
 
@@ -203,34 +205,34 @@ class Researcher:
         best = numbered(answer["numbers"], people)
         return best + [p for p in people if p not in best]
 
-    def _find_people(self, topic: dict, want: int, rounds: int, skip: set[str], liked,
-                     known) -> Iterator[Person]:
+    def _find_people(self, topic: dict, want: int, rounds: int, check: int, skip: set[str],
+                     liked, known) -> Iterator[Person]:
         """Search and check people in rounds. Gives everyone who was checked, proven or not."""
         checked: list[Person] = []
         seen, searched, opened, proven = set(skip), [], set(), 0
         for number in range(1, rounds + 1):
-            self.say(f"  Round {number}: searching")
-            searches = self._plan(topic, searched, checked, liked)
-            searched += searches
-            found = self.search_all(searches)
-            if not found and number == 1:
-                raise AIError("none of the searches returned anything")
-            results = [r for r in found if r.url not in opened]
-            urls = self._pick_pages(topic, results)
-            opened.update(urls)
-            everyone = _merged([*(known if number == 1 else []), *self._read_pages(topic, urls)])
-            candidates = [c for c in everyone if person_key(c.name) not in seen]
-            self.say(f"  Looked at {len(urls)} page(s), found {len(candidates)} new name(s)")
-            chosen = self._choose(topic, candidates, max(WORKERS, 2 * (want - proven)), liked)
-            while chosen and proven < want:
-                batch, chosen = chosen[:WORKERS], chosen[WORKERS:]
-                for person in self.each(lambda c: self.check(c, topic), batch):
-                    seen.add(person_key(person.name))
-                    checked.append(person)
-                    proven += not person.failed
-                    self.say(f"  - {person.name}: " + (f"not proven, {person.failed}" if person.failed
-                                                       else "proven"))
-                    yield person
+            candidates = [c for c in known if person_key(c.name) not in seen]
+            if number > 1 or len(candidates) < check:
+                self.say(f"  Round {number}: searching")
+                searches = self._plan(topic, searched, checked, liked)
+                searched += searches
+                found = self.search_all(searches)
+                if not found and not candidates and number == 1:
+                    raise AIError("none of the searches returned anything")
+                urls = self._pick_pages(topic, [r for r in found if r.url not in opened])
+                opened.update(urls)
+                candidates = [c for c in _merged([*candidates, *self._read_pages(topic, urls)])
+                              if person_key(c.name) not in seen]
+                self.say(f"  Looked at {len(urls)} page(s)")
+            self.say(f"  Choosing from {len(candidates)} name(s)")
+            chosen = self._choose(topic, candidates, check, liked)
+            for person in self.each(lambda c: self.check(c, topic), chosen):
+                seen.add(person_key(person.name))
+                checked.append(person)
+                proven += not person.failed
+                self.say(f"  - {person.name}: " + (f"not proven, {person.failed}" if person.failed
+                                                   else "proven"))
+                yield person
             if proven >= want:
                 return
 

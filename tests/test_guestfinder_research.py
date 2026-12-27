@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from datetime import date
 from types import SimpleNamespace as NS
 
@@ -78,7 +79,7 @@ class FakeAI:
 
     def __init__(self, found=(), **answers):
         self.found, self.rupees, self.searches = [Result(u, "News") for u in found], 1.0, 0
-        self.asked, self.queries = [], []
+        self.asked, self.queries, self.spent = [], [], Counter({"web searches": 0.5})
         self.answers = {"plan": {"searches": ["bomb disposal officers"]},
                         "read page": lambda prompt: {"people": [
                             dict(name="Arun Desai", role="bomb disposal officer", story="scooter bomb",
@@ -188,14 +189,14 @@ def test_a_plain_career_is_not_a_story():
 # --- finding people ---------------------------------------------------------------------------
 def test_people_invented_by_the_ai_never_get_checked():
     ai = FakeAI(found=WEB, check_person=evidence)
-    proven, failed = researcher(ai).find_best(TOPIC, want=3, rounds=2, skip=set())
+    proven, failed = researcher(ai).find_best(TOPIC, want=3, rounds=2, check=3, skip=set())
     assert [p.name for p in proven] == ["Arun Desai"] and failed == []
     assert "Made Up" not in str([p for step, p in ai.asked if step == "choose people"])
 
 
 def test_people_already_in_the_sheet_are_skipped():
     ai = FakeAI(found=WEB, check_person=evidence)
-    assert researcher(ai).find_best(TOPIC, want=3, rounds=1, skip={"arundesai"}) == ([], [])
+    assert researcher(ai).find_best(TOPIC, want=3, rounds=1, check=3, skip={"arundesai"}) == ([], [])
 
 
 def test_profile_keeps_only_what_is_printed_on_a_page():
@@ -357,7 +358,7 @@ def test_search_reads_results_resumes_a_pause_and_adds_up_the_cost():
     ai, calls = claude(reply([NS(type="server_tool_use")], "pause_turn", 0), reply([hits, NS(type="text")]))
     assert ai.search("q") == [Result("https://a.example", "A")]
     assert calls[1]["messages"][1]["role"] == "assistant"
-    assert ai.searches == 1 and ai.dollars == pytest.approx(0.01 + 2 * (0.001 + 0.00005))
+    assert ai.searches == 1 and ai.spent["web searches"] == pytest.approx(0.01 + 2 * (0.001 + 0.00005))
 
 
 @pytest.mark.parametrize("reason", ["refusal", "max_tokens", "schema_enforcement_failed"])
@@ -461,8 +462,42 @@ def test_the_winner_is_the_best_proven_story_and_others_are_runners_up():
 def test_people_seen_while_finding_topics_are_considered_for_the_winner():
     ai = FakeAI(found=WEB, check_person=evidence, read_page={"people": []}, choose_people={"numbers": [1]})
     known = [Candidate("Arun Desai", "officer", "bomb", ["https://paper-one.example/desai"])]
-    proven, failed = researcher(ai).find_best(TOPIC, 1, 2, set(), known=known)
+    proven, failed = researcher(ai).find_best(TOPIC, 1, 2, 1, set(), known=known)
     assert [p.name for p in proven] == ["Arun Desai"] and failed == []
+    assert "plan" not in [step for step, _ in ai.asked]  # enough names, so no search for more
+
+
+def test_the_deeper_search_starts_from_everyone_already_proven(program, capsys):
+    state = cli.State(cli.Path(cli.CONFIG_FILE))
+    people = [Person(n, "t", who="w", episode="e", proof=[("q", "https://a.example")])
+              for n in ("Win Ner", "Sec Ond", "Remo Ved")]
+    state.save_people("Defence", "Bomb disposal experts", people)
+    program.finder["Defence"][1] = ["TRUE", "Bomb disposal experts", "c", "Win Ner", "w", "e", "", "q",
+                                    "Sec Ond: e"]
+    assert cli.main(["deeper"]) == 0
+    assert "already proven" in capsys.readouterr().out
+    rows = program.shortlist.tabs["Bomb disposal experts"]
+    assert [row[1] for row in rows[1:]] == ["Win Ner", "Sec Ond", "Arun Desai"]
+    # Only the one missing person was checked.
+    assert not [p for step, p in program.ai.asked if step == "check person" and ("Win" in p or "Sec" in p)]
+    asked = len(program.ai.asked)
+    assert cli.main(["deeper"]) == 0 and len(program.ai.asked) == asked
+
+
+def test_nobody_is_searched_for_when_enough_are_proven(program):
+    state = cli.State(cli.Path(cli.CONFIG_FILE))
+    state.save_people("Defence", "Bomb disposal experts", [Person("Win Ner", "t"), Person("Sec Ond", "t")])
+    program.finder["Defence"][1] = ["TRUE", "Bomb disposal experts", "c", "Win Ner", "", "", "", "", "Sec Ond"]
+    assert cli.main(["deeper", "--people", "1"]) == 0
+    assert {step for step, _ in program.ai.asked} <= {"profile"}
+
+
+def test_people_proven_long_ago_are_checked_again(program):
+    state = cli.State(cli.Path(cli.CONFIG_FILE))
+    state.save_people("Defence", "t", [Person("Win Ner", "t")])
+    assert list(state.people("Defence", "t")) == ["winner"]
+    next(iter(state.values["proven"].values()))["date"] = "2026-01-01"
+    assert state.people("Defence", "t") == {}
 
 
 def test_an_old_tab_must_be_renamed_before_anything_is_spent(program, capsys):

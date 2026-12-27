@@ -33,12 +33,14 @@ reads before every search. If Google says the sign-in has expired, run `outreach
    guests topics "sports" --notes "people behind the athletes, not the stars"
    ```
    The niche gets its own tab. Each row is a topic with its winner, the winner's story, the proof and
-   any runners-up. Put what you want in `--notes`. Related wishes may share a topic, and the end of
+   a second winner if more than one person was proven. Put what you want in `--notes`. Related wishes may share a topic, and the end of
    the run says who was found for each wish, and which had no strong winner.
 3. **Tick** Pick on the rows you like. A few words in **Your notes** on why help too. You can also
    type a topic of your own on the next empty row and tick it.
 4. **Go deeper.** `guests deeper` creates a second Sheet, **Guest shortlist**, the first time. It has
-   one tab per topic, with the winner first. Everyone there has other angles, past interviews and
+   one tab per topic, with the winner first. It starts from the winner and the second winner without
+   finding or proving them again, and searches only for who is still missing. To leave out a second
+   winner, delete their name from the cell. Everyone there has other angles, past interviews and
    videos, and official ways to reach them.
 
 `guests picked` lists your ticks. The program never changes a row that is already there.
@@ -51,6 +53,7 @@ reads before every search. If Google says the sign-in has expired, run `outreach
 | Option | For | Meaning |
 | --- | --- | --- |
 | `--count 5` | topics | How many topics to add (6) |
+| `--check 5` | topics | How many people to check per topic before choosing (3). More gives a better choice, and costs more |
 | `--people 3` | deeper | How many more people per topic, besides the winner (2) |
 | `--limit 300` | topics, deeper | Stop when this run has cost about this many rupees (500) |
 | `--again` | deeper | Search topics that were already done, for more people |
@@ -63,8 +66,8 @@ about, and groups those people into topics. Then it searches again for topics th
 Plain code confirms that each person is really on the page. A topic needs at least two real people,
 unless you asked for it in `--notes`.
 
-For each topic it then looks for more people, checks about four of the most promising, and picks the
-winner from those who are proven. If nobody is, it searches once more. A topic that still has no
+For each topic it then checks the three most promising people, and picks the winner from those who are
+proven. It searches for more people if it has fewer than three names, or if nobody is proven. A topic that still has no
 winner is left out, unless you asked for it. Then it stays, marked as having no winner yet.
 
 ## How someone gets on the list
@@ -92,5 +95,6 @@ opened.
 
 ## Cost
 
-Each run prints its cost as it goes. A search costs about ₹1 and reading a page a few paise. These
-runs are not counted in `outreach status`. Prices are in `outreach/config.py`.
+Each run prints its cost and the steps that cost most. Web searches are the main cost, at about ₹1
+each. Reading is cheap: a page costs a few paise. These runs are not counted in `outreach status`.
+Prices are in `outreach/config.py`.

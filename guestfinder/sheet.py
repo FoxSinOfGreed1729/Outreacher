@@ -4,8 +4,8 @@ The two Google Sheets, both separate from the "Guest outreach pilot" one.
 Guest finder (``TopicSheet``)
     About the show   what the show covers and what the host likes. The AI reads this
                      before it suggests anything, so better notes give better results.
-    One per niche    for example Defence. Each row is a topic with its winner: the best
-                     proven person found for it.
+    One per niche    for example Defence. Each row is a topic with its winner, the best
+                     proven person found for it, and a second winner if there was one.
     Not proven yet   people who failed a check, with the reason.
 
 Guest shortlist (``ShortlistSheet``)
@@ -36,7 +36,7 @@ TOPIC_FIELDS = {
     "The episode": "episode",
     "Check first": "check_first",
     "Proof": "proof",
-    "Runners-up": "examples",
+    "Second winner": "examples",
     "Your notes": "notes",
 }
 # Tabs made before topics had a winner. They are still read, for your ticks and notes.
