@@ -170,7 +170,7 @@ def _map(settings: Settings, sheet: TopicSheet, args, log: RunLog) -> None:
         for kind in kinds:
             print(f"- {kind['kind']}: {kind['covers']}")
         if sheet.add_rules(niche):
-            print(f"\nAdded a {niche} row to the {BRIEF_TAB} tab, with the rules from your last niche.")
+            print(f"\nAdded a {niche} row to the {BRIEF_TAB} tab, with general rules to edit.")
     finally:
         _summary(work.ai, work.reader, f"{len(kinds)} kind(s) of people added to the {MAP_TAB} tab",
                  sheet.link)

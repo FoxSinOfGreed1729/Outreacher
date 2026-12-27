@@ -20,8 +20,8 @@ from .pages import may_open
 from .research import Researcher, numbered, person_key, unique
 from .topics import build_prompt, read_people, topic_key
 
-KINDS = 12  # drafted, with one search each
-MOST = 15  # in the final list
+KINDS = 14  # on a niche's map, counting the ones you typed in yourself
+FEWEST = 6  # new ones to look for, however many you typed in
 PAGES_EACH = 2  # opened for each kind
 TRIES = 4  # results tried to get them, because some sites say no
 
@@ -68,13 +68,20 @@ SCHEMAS = {
 
 
 def map_niche(work: Researcher, niche: str, existing: list[str]) -> list[dict]:
-    """The kinds of people in a niche, as rows for the Niche map. Leaves out ``existing`` ones."""
+    """
+    More kinds of people for a niche, as rows for the Niche map.
+
+    ``existing`` are the kinds already there, such as the ones you typed in. The new ones fill
+    the gaps around them.
+    """
+    count = max(FEWEST, KINDS - len(existing))
     prompt = build_prompt(niche, work.show, [], {})
     if existing:
-        prompt += "\n\nAlready on the map, so leave these out:\n- " + "\n- ".join(existing)
+        prompt += ("\n\nThe team already has these kinds, which show what they mean by this niche. "
+                   "Find the kinds they didn't think of, and don't repeat these:\n- ") + "\n- ".join(existing)
     work.say(f"Mapping the kinds of people in {niche}")
-    draft = work.ai.ask("draft kinds", DRAFT, f"{prompt}\n\nList {KINDS} kinds.",
-                        SCHEMAS["draft kinds"])["kinds"][:KINDS]
+    draft = work.ai.ask("draft kinds", DRAFT, f"{prompt}\n\nList {count} kinds.",
+                        SCHEMAS["draft kinds"])["kinds"][:count]
     work.log.add("draft of the map", niche, f"{len(draft)} kinds",
                  [f"{k['kind']}: {k['covers']} Search: {k['search']}" for k in draft])
 
@@ -97,7 +104,7 @@ def map_niche(work: Researcher, niche: str, existing: list[str]) -> list[dict]:
     listed = "\n".join(f"{n}. {p['name']}, {p['kind']}. {p['story']}" for n, p in enumerate(found, 1))
     drafted = "\n".join(f"- {k['kind']}: {k['covers']}" for k in draft)
     answer = work.ai.ask("settle kinds", SETTLE, f"{prompt}\n\nDraft:\n{drafted}\n\nPeople found:\n"
-                         f"{listed or 'none'}\n\nList up to {MOST} kinds.", SCHEMAS["settle kinds"])
+                         f"{listed or 'none'}\n\nList up to {count + 2} kinds.", SCHEMAS["settle kinds"])
 
     seen, rows = {topic_key(name) for name in existing}, []
     for item in answer["kinds"]:
@@ -113,4 +120,4 @@ def map_niche(work: Researcher, niche: str, existing: list[str]) -> list[dict]:
                             or "Nobody found in one quick search. The full search looks harder."})
     if not rows and not existing:
         raise AIError("The niche could not be mapped. Try again, or name the niche differently.")
-    return rows[:MOST]
+    return rows[:count + 2]

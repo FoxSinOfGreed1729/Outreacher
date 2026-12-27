@@ -137,8 +137,7 @@ def test_a_person_with_two_sources_and_a_story_is_proven():
     (dict(who=[dict(page=1, quote="Desai is the most decorated officer in India.")]), "no page clearly"),
     (dict(story=[dict(page=1, quote="He defused 5,000 bombs with his bare hands.")]), "no specific story"),
     (dict(same_person=[1]), "no second"),
-    (dict(problems=[dict(kind="still_serving", text="He is still serving.", page=1, quote=WHO_1)]),
-     "still serving"),
+    (dict(problems=[dict(kind="died", text="He died in 2024.", page=1, quote=WHO_1)]), "died"),
 ])
 def test_claims_that_are_not_on_the_page_do_not_count(changes, reason):
     person = check(FakeAI(found=WEB, check_person=lambda p: evidence(p, **changes)))
@@ -633,6 +632,10 @@ def test_map_then_tick_then_topics(program, finds, capsys):
     assert [row[2] for row in rows[1:]] == ["Bomb disposal officers", "Army doctors"]
     assert "paper-one.example" in rows[1][5] and "Nobody found" in rows[2][5]
     assert program.finder[BRIEF_TAB][1][0] == "Defence"
+    assert cli.main(["map", "defence"]) == 0  # kinds already there are given to the AI, not repeated
+    assert len(rows) == 3
+    draft = [p for step, p in program.ai.asked if step == "draft kinds"][-1]
+    assert "don't repeat these:\n- Bomb disposal officers\n- Army doctors" in draft and "List 12 kinds" in draft
 
     asked = len(program.ai.asked)
     assert finds(group("Bomb disposal", groups=[1])) == 1  # nothing ticked, so nothing is spent

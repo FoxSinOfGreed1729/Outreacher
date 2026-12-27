@@ -69,7 +69,8 @@ CHOOSE = """You choose which people to research further as guests for a podcast.
 the show and its taste. Prefer a specific, dramatic or surprising story over a grand job title,
 and people who could realistically say yes over national celebrities. Leave out anyone who doesn't
 fit the topic, breaks one of the team's rules or breaks something the show avoids. Prefer people who
-seem to meet every rule. Answer with their numbers, best first."""
+seem to meet every rule. The topic and the rules were written for this search, so where they differ
+from the general notes about the show, they win. Answer with their numbers, best first."""
 
 RANK = """You rank people who have all been checked as guests for one podcast topic. The first one is the
 winner: the person you would call first. Judge the story above all: is it specific, dramatic or
@@ -91,10 +92,11 @@ changed. A quote that is not on the page is thrown away by a later check.
 - now: quotes that show what they do now, or that they were active recently.
 - service: quotes that say how long they served, for armed forces, police and government scientists.
 - problems: anything the podcast team must know, each with its quote. Kinds:
-  died; still_serving (still in uniform or in a full-time government job); allegation (an accusation, crime,
+  died; allegation (an accusation, crime,
   corruption, or a serious claim that isn't proven); politics (party politics or a public campaign);
   conflict (two pages disagree about a fact); other (very old, ill, or hard to reach).
-  Say what the problem is in one short sentence.
+  Say what the problem is in one short sentence. A current government or elected post is not a problem
+  in itself. The rules say whether it matters.
 - rules: one entry for each numbered rule you are given. verdict is ok if a quote shows the person
   meets it, broken if a quote shows they don't, not_relevant if the rule is about a different kind of
   person, and unknown if no page says. Never guess: without a quote that shows it, the answer is
@@ -112,7 +114,8 @@ If a quote doesn't say it, leave it out. Plain, short English. No praise words.
   they are with each part of it. Someone who only works with such people, comments on them or gets
   money from them is not one: a founder who talks about investors is not an investor.
 - fits: true only if the person suits the notes about the show. False if a quote shows they break one
-  of the team's rules.
+  of the team's rules. The topic and the rules win over the general notes: an elected or government
+  post is not a reason to say false unless a rule says so.
 - reason: one short sentence explaining any answer that is false."""
 
 VERIFY = """You are a strict fact checker. Compare the numbered sentences with the quotes. Go through every
@@ -133,11 +136,11 @@ pages that are clearly about this person. Copy every quote exactly from the page
 - contact: official ways to reach them for work that are printed on a page: a work email, or their
   organisation's, university's, publisher's or agent's contact. Quote where it says so. Never a
   home address or a personal phone number.
-- problems: anything new the podcast team must know: they have died, are still in government service,
+- problems: anything new the podcast team must know: they have died,
   face an allegation, or take part in party politics.""" + UNTRUSTED
 
 _PROOF = record(page=NUMBER, quote=TEXT)
-_KINDS = ["died", "still_serving", "allegation", "politics", "conflict", "other"]
+_KINDS = ["died", "allegation", "politics", "conflict", "other"]
 _PROBLEM = record(kind={"type": "string", "enum": _KINDS}, text=TEXT, page=NUMBER, quote=TEXT)
 _VERDICTS = ["ok", "broken", "not_relevant", "unknown"]
 _NUMBERS = record(numbers=many(NUMBER))
@@ -375,7 +378,7 @@ class Researcher:
                                      if 1 <= int(m[1]) <= len(pages) else m[0], problem["text"])
             if self._proven([problem], pages, mine, person.name):
                 problems.append((problem["kind"], problem["text"]))
-            elif problem["kind"] in ("died", "allegation", "still_serving"):
+            elif problem["kind"] in ("died", "allegation"):
                 problems.append(("other", f"Possible, not confirmed: {problem['text']}"))
 
         broken, unknown = self._rules(found["rules"], topic, pages, mine, person.name)
@@ -397,9 +400,9 @@ class Researcher:
             if all(site_of(page.url) != site_of(s.url)
                    and not same_article(page.about(person.name), s.about(person.name)) for s in sources):
                 sources.append(page)
-        blocking = [text for kind, text in problems if kind in ("died", "still_serving")]
-        if blocking:
-            person.failed = blocking[0]
+        died = [text for kind, text in problems if kind == "died"]
+        if died:
+            person.failed = died[0]
         elif broken:
             person.failed = f"breaks a rule: {broken[0]}"
         elif len(sources) < 2:

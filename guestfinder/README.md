@@ -28,17 +28,18 @@ reads before every search, and the **Search brief** tab. If Google says the sign
 
 1. **Test it first.** `guests check` tries the Sheet, Claude, the web search and opening pages, for a
    rupee or two.
-2. **Map the niche.** `guests map "defence"` adds about 12 to 15 kinds of people to the **Niche map**
+2. **Map the niche.** `guests map "defence"` adds kinds of people to the **Niche map**
    tab, such as test pilots or army doctors, with a few names as examples. The names aren't checked
-   yet. Tick the kinds you want, and add your own on the next empty row.
-3. **Read the rules.** The **Search brief** tab has one row for each niche. A new niche starts with the
-   rules of the one before. Change them if you like, with one item per line in each cell:
+   yet. Tick the kinds you want, and add your own on the next empty row. If you already have some in
+   mind, type them in first with the niche's name, and the program finds the ones you didn't think of.
+3. **Read the rules.** The **Search brief** tab has one row for each niche. A new niche starts with a few
+   general rules. Change them if you like, with one item per line in each cell:
    - **Must be true of everyone:** for example "Has spoken in public before".
    - **Never include:** for example "Politicians".
    - **Groups to find:** leave this empty if you use the map. Anything here is searched as well.
 
-   Being alive, not in government service, and having a specific story are always required, so they
-   don't need a line.
+   Being alive and having a specific story are always required, so they don't need a line. People
+   still in government service are allowed unless a rule says otherwise.
 4. **Get the topics.**
    ```bash
    guests topics "defence"
@@ -96,7 +97,7 @@ confirms that sentence is really on the page. To be proven, a person needs:
 - a specific story, with every number and statement backed by those sentences (a wrong side detail is
   cut out; a wrong main fact fails the person),
 - to be the kind of person the topic covers,
-- to be alive, out of uniform or full-time government service, and a fit for the show.
+- to be alive, and a fit for the show.
 
 They must also break none of the rules in your brief. A rule counts as broken only if a sentence on a
 page shows it. A "must" rule that no page confirms is listed under **Check first**, and counts against

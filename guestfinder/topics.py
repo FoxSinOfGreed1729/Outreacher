@@ -49,8 +49,8 @@ between the groups. Otherwise cover every direction before opening a second page
 Answer with the result numbers, best first."""
 
 READ_PAGE = """You list the real people a web page tells about who fit a niche, for a podcast team in India. Leave
-out anyone only quoted or mentioned in passing, and anyone the page says has died. Leave out serving
-politicians, anyone outside the team's groups if there are any, and anyone the page shows breaks one of
+out anyone only quoted or mentioned in passing, and anyone the page says has died. Leave out
+anyone outside the team's groups if there are any, and anyone the page shows breaks one of
 the team's rules. At most 10 people. An empty list is a good answer.
 
 For each person:
