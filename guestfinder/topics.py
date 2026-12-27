@@ -19,6 +19,7 @@ import re
 from .ai import NUMBER, TEXT, YES_NO, AIError, many, record
 from .pages import MAX_TEXT, may_open
 from .research import UNTRUSTED, Candidate, Researcher, numbered, person_key, rules_text, unique
+from .runlog import RunLog
 
 SEARCHES = 12
 PAGES = 20  # opened per round
@@ -36,7 +37,9 @@ articles about named people and their stories.
 - The team's rules say who fits. Let them shape the searches, for example towards interviews with
   retired people, but never search for a rule itself.
 Never search for annual reports, tenders, job openings, stocks or definitions. Don't use quotation
-marks, OR or site:."""
+marks, OR or site:.
+
+For each search give the number of the group it is for, or 0 if there are no groups."""
 
 PICK_PAGES = """You choose which search results to open. The aim is to discover kinds of people in a niche in
 India, through articles that name real people and tell their stories. Prefer round-ups, profiles,
@@ -91,7 +94,7 @@ numbered winners that were found. For each winner, list every group they really 
 related field is not enough. Leave out a winner who belongs to none."""
 
 SCHEMAS = {
-    "plan topics": record(searches=many(TEXT)),
+    "plan topics": record(searches=many(record(group=NUMBER, search=TEXT))),
     "pick topic pages": record(numbers=many(NUMBER)),
     "read topic page": record(people=many(record(name=TEXT, kind=TEXT, story=TEXT, quote=TEXT))),
     "group topics": record(topics=many(record(topic=TEXT, covers=TEXT, people=many(NUMBER),
@@ -107,7 +110,7 @@ def topic_key(name: str) -> str:
 
 
 def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
-                brief: dict[str, list[str]]) -> list[dict]:
+                brief: dict) -> list[dict]:
     """
     Search the web for a niche, following its Search brief.
 
@@ -118,7 +121,10 @@ def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
     today = f"Today: {work.today}\n\n"
     work.say(f"Searching the web for topics in {niche}")
     plan = _ask(work, "plan topics", PLAN, f"{today}{prompt}\n\nWrite {SEARCHES} searches.")
-    searches = plan["searches"][:SEARCHES]
+    searches = _shared(plan["searches"][:SEARCHES], brief["groups"])
+    work.log.add("plan", niche, f"{len(searches)} searches",
+                 [f"Group {p['group']}: {p['search']}" for p in plan["searches"]]
+                 + [f"Added by the program: {s}" for s in searches[len(plan["searches"][:SEARCHES]):]])
     people: dict[str, dict] = {}
     opened: set[str] = set()
     grouped: dict = {"topics": []}
@@ -127,7 +133,7 @@ def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
         urls = _pick(work, prompt, found)
         opened.update(urls)
         before = len(people)
-        for person in _read(work, niche, brief, urls):
+        for person in read_people(work, niche, brief, urls):
             people.setdefault(person_key(person["name"]), person)
         work.say(f"  {len(searches)} searches, looked at {len(urls)} page(s), "
                  f"found {len(people) - before} new people")
@@ -142,14 +148,30 @@ def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
             if not grouped["topics"]:
                 raise
             break  # keep the first grouping rather than lose the run
-        searches = [s for s in grouped["more_searches"] if s.strip()][:5]
+        # A group that has no topic yet is searched again, whatever the AI suggests.
+        used = {n for t in grouped["topics"] for n in t["groups"]}
+        empty = [f"{g} profile" for n, g in enumerate(brief["groups"], 1) if n not in used]
+        searches = [s for s in empty + grouped["more_searches"] if s.strip()][:max(5, len(empty))]
+        work.log.add("people to topics", f"{len(people)} people",
+                     f"{len(grouped['topics'])} topics suggested",
+                     [f"Searched again, no topic yet: {', '.join(empty) or 'none'}",
+                      f"More searches: {'; '.join(searches) or 'none'}"])
         if not searches:
             break
     if not people:
         raise AIError("The web search found no people in this niche. Try again, or make the "
                       "groups in the Search brief wider.")
     return _topics(grouped["topics"], list(people.values()), brief["groups"],
-                   [t for t in existing if t["niche"] == niche])
+                   [t for t in existing if t["niche"] == niche], work.log)
+
+
+def _shared(planned: list[dict], groups: list[str]) -> list[str]:
+    """The planned searches, with more added for any group that got fewer than two."""
+    searches = [p["search"] for p in planned if p["search"].strip()]
+    for number, group in enumerate(groups, 1):
+        have = sum(p["group"] == number for p in planned)
+        searches += [group, f"{group} interview story"][:max(0, 2 - have)]
+    return searches
 
 
 def match_groups(work: Researcher, groups: list[str], winners: list[str]) -> list[list[int]]:
@@ -173,10 +195,10 @@ def _pick(work: Researcher, prompt: str, results: list) -> list[str]:
     listed = "\n".join(f"{i}. {r.title} | {r.url}" for i, r in enumerate(results, 1))
     answer = _ask(work, "pick topic pages", PICK_PAGES, f"{prompt}\n\nSearch results:\n{listed}\n\n"
                   f"Choose up to {PAGES}.", effort="low")
-    return [r.url for r in numbered(answer["numbers"], results)][:PAGES]
+    return work.picked("for topics", results, numbered(answer["numbers"], results)[:PAGES])
 
 
-def _read(work: Researcher, niche: str, brief: dict, urls: list[str]) -> list[dict]:
+def read_people(work: Researcher, niche: str, brief: dict, urls: list[str]) -> list[dict]:
     """Open pages and list the people in them. Names and sentences not on the page are dropped."""
     def read(url: str) -> list[dict]:
         page = work.reader.open(url)
@@ -185,13 +207,12 @@ def _read(work: Researcher, niche: str, brief: dict, urls: list[str]) -> list[di
         answer = _ask(work, "read topic page", READ_PAGE,
                       f"Niche: {niche}\n{_brief_text(brief)}\n\nPage: {page.title}\n\n"
                       f"{page.text[:MAX_TEXT]}", effort="low")
-        return [{**p, "url": url} for p in answer["people"]
-                if person_key(p["name"]) and page.about(p["name"]) and page.has(p["quote"])]
+        return [{**p, "url": url} for p in work.on_page(page, answer["people"])]
     return [person for people in work.each(read, urls) for person in people]
 
 
 def _topics(grouped: list[dict], people: list[dict], groups: list[str],
-            existing: list[dict]) -> list[dict]:
+            existing: list[dict], log: RunLog) -> list[dict]:
     """Turn the AI's groups into topics. Drops repeats, and topics without enough real people.
 
     With groups, topics outside them are dropped, and every group comes up once before any repeats.
@@ -201,9 +222,14 @@ def _topics(grouped: list[dict], people: list[dict], groups: list[str],
     for item in grouped:
         key, members = topic_key(item["topic"]), numbered(item["people"], people)
         inside = numbered(item["groups"], groups)
-        if not key or key in seen or (groups and not inside):
-            continue
-        if len(members) < ENOUGH and all(any(g in t["groups"] for t in topics) for g in inside):
+        have_topic = all(any(g in t["groups"] for t in topics) for g in inside)
+        problem = ("already in the tab, or suggested twice" if not key or key in seen
+                   else "outside the groups in the brief" if groups and not inside
+                   else "too few people" if len(members) < ENOUGH and have_topic else "")
+        log.add("topic", item["topic"], f"DROPPED: {problem}" if problem else "kept",
+                [item["covers"], f"Groups: {', '.join(inside) or 'none'}",
+                 f"People: {', '.join(p['name'] for p in members) or 'none'}"])
+        if problem:
             continue
         seen.add(key)
         topics.append({"topic": item["topic"], "covers": item["covers"], "groups": inside,
@@ -221,15 +247,17 @@ def _ask(work: Researcher, step: str, system: str, prompt: str, effort: str = "m
     return work.ai.ask(step, system, prompt, SCHEMAS[step], effort)
 
 
-def _brief_text(brief: dict[str, list[str]]) -> str:
+def _brief_text(brief: dict) -> str:
     """The groups to look for, numbered, and the rules, kept apart so neither is mistaken for the other."""
-    groups = "\n".join(f"{n}. {g}" for n, g in enumerate(brief["groups"], 1))
+    details = brief.get("details", {})
+    groups = "\n".join(f"{n}. {g}" + (f": {details[g]}" if details.get(g) else "")
+                       for n, g in enumerate(brief.get("groups", []), 1))
     return "\n\n".join(filter(None, [f"Groups the team is looking for:\n{groups}" if groups else "",
                                      rules_text(brief)]))
 
 
 def build_prompt(niche: str, show: dict[str, str], existing: list[dict],
-                 brief: dict[str, list[str]]) -> str:
+                 brief: dict) -> str:
     """Describe the niche, its Search brief, the show, and the topics already in the Sheet."""
     parts = [f"Niche: {niche}"] + ([_brief_text(brief)] if any(brief.values()) else [])
     if show:

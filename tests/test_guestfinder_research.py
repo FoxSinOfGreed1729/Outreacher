@@ -18,7 +18,8 @@ from guestfinder import cli
 from guestfinder.ai import AI, AIError, Result, StopRun
 from guestfinder.pages import Page, Reader, may_open, read_html, same_article
 from guestfinder.research import Candidate, Person, Researcher
-from guestfinder.sheet import BRIEF_FIELDS, BRIEF_TAB, OLD_TOPIC_FIELDS, RECORD_TAB, ShortlistSheet, TopicSheet
+from guestfinder.runlog import LOG_FOLDER, RunLog, send_leftovers
+from guestfinder.sheet import BRIEF_FIELDS, BRIEF_TAB, LOG_TAB, MAP_TAB, OLD_TOPIC_FIELDS, RECORD_TAB, ShortlistSheet, TopicSheet
 from guestfinder.topics import find_topics
 from tests.test_guestfinder import SHEET_ID, FakeSheets, listed
 
@@ -87,10 +88,10 @@ class FakeAI:
                             dict(name="Made Up", role="hero", story="x", quote="Not on the page at all.")]},
                         "choose people": {"numbers": [1, 2, 9]},
                         "rank people": {"numbers": [2, 1]},
-                        "write row": dict(who="A retired Army bomb disposal officer.",
-                                          episode="He spent nine hours on a scooter bomb in 1993.",
-                                          real_story=True, fits=True, reason=""),
-                        "verify row": {"unsupported": []},
+                        "write row": dict(who=["A retired Army bomb disposal officer."],
+                                          episode=["He spent nine hours on a scooter bomb in 1993."],
+                                          real_story=True, in_topic=True, fits=True, reason=""),
+                        "verify row": {"statements": [dict(sentence=1, statement="Fine.", supported=True, main=True)]},
                         "profile": dict(angles=[], interviews=[], contact=[], problems=[]),
                         **{k.replace("_", " "): v for k, v in answers.items()}}
 
@@ -172,17 +173,19 @@ def test_old_pages_and_problems_are_shown_under_check_first():
 
 
 def test_a_row_with_a_wrong_number_is_corrected_or_dropped():
-    good = dict(who="An officer.", episode="Nine hours on a bomb.", real_story=True, fits=True, reason="")
-    bad = dict(good, episode="He removed 15 kg of explosive.")
+    good = dict(who=["An officer."], episode=["Nine hours on a bomb."], real_story=True,
+                in_topic=True, fits=True, reason="")
+    bad = dict(good, episode=["He removed 15 kg of explosive."])
     rows = [bad, good]
     ai = FakeAI(found=WEB, check_person=evidence, write_row=lambda _: rows.pop(0))
-    assert check(ai).episode == good["episode"]
+    assert check(ai).episode == good["episode"][0]
     assert "The number 15 is not in the quotes" in [p for step, p in ai.asked if step == "write row"][1]
     assert "15" in check(FakeAI(found=WEB, check_person=evidence, write_row=bad)).failed
 
 
 def test_a_plain_career_is_not_a_story():
-    row = dict(who="An officer.", episode="", real_story=False, fits=True, reason="Only a job title.")
+    row = dict(who=["An officer."], episode=[""], real_story=False, in_topic=True,
+               fits=True, reason="Only a job title.")
     assert check(FakeAI(found=WEB, check_person=evidence, write_row=row)).failed == "Only a job title."
 
 
@@ -201,6 +204,44 @@ def test_rules_decide_and_need_proof():
                    (3, "broken", "He stood for parliament in 2019."))
     assert person.failed == "" and "Not confirmed: Retired" in person.check_first
     assert not any("talks" in c or "Politicians" in c for c in person.check_first)
+
+
+@pytest.mark.parametrize("sentence, main, failed", [(3, False, False), (3, True, True), (1, False, True)])
+def test_only_a_wrong_side_detail_can_be_cut(sentence, main, failed):
+    detail = "He is on the Drone Task Force."
+    row = dict(who=["A retired officer."], episode=["He defused a scooter bomb.", detail], real_story=True,
+               in_topic=True, fits=True, reason="")
+
+    def verify(prompt):
+        wrong = [dict(sentence=sentence, statement=detail, supported=False, main=main)]
+        return {"statements": wrong if detail in prompt else []}
+    person = check(FakeAI(found=WEB, check_person=evidence, verify_row=verify,
+                          write_row=lambda _: json.loads(json.dumps(row))))
+    assert bool(person.failed) == failed
+    if not failed:
+        assert person.episode == "He defused a scooter bomb."
+
+
+def test_a_founder_is_not_an_investor():
+    row = dict(who=["A founder."], episode=[""], real_story=True, in_topic=False,
+               fits=True, reason="Only a founder.")
+    ai = FakeAI(found=WEB, check_person=evidence, write_row=row)
+    assert check(ai).failed == "not the kind of person in this topic: Only a founder."
+    assert "What it covers: People who defused bombs" in [p for step, p in ai.asked if step == "write row"][0]
+
+
+def test_problems_name_the_site_instead_of_a_page_number():
+    problem = dict(kind="conflict", text="Page 1 says 1993, page 9 says 1994.", page=1, quote=STORY_1)
+    person = check(FakeAI(found=WEB, check_person=lambda p: evidence(p, problems=[problem])))
+    assert "paper-one.example says 1993, page 9 says 1994." in person.check_first
+
+
+def test_pages_with_only_the_surname_do_not_crowd_out_the_right_ones():
+    others = {f"https://other{n}.example/a": article(f"Priya Desai opened shop {n} in the town.")
+              for n in range(6)}
+    web = {"https://paper-one.example/desai": WEB["https://paper-one.example/desai"], **others,
+           "https://www.paper-two.example/a": WEB["https://www.paper-two.example/a"]}
+    assert check(FakeAI(found=web, check_person=evidence), web).failed == ""
 
 
 # --- finding people ---------------------------------------------------------------------------
@@ -256,7 +297,8 @@ def topic_ai(*groups, more=()):
         return {"people": [dict(name=n, kind="k", story="s", quote=q) for n, q in real if q in prompt]
                 + [dict(name="Made Up", kind="k", story="s", quote="Nobody wrote this sentence.")]}
     asks = [list(more), []]
-    return FakeAI(plan_topics={"searches": ["ISRO founders", "bomb disposal officers"]},
+    return FakeAI(plan_topics={"searches": [
+        dict(group=1, search="ISRO founders"), dict(group=1, search="bomb disposal officers")]},
                   read_topic_page=read, group_topics=lambda _: {
                       "topics": list(groups), "more_searches": asks.pop(0) if asks else []})
 
@@ -412,7 +454,7 @@ def program(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "TopicSheet", lambda creds, sid="": TopicSheet(creds, sid, api=finder))
     monkeypatch.setattr(cli, "ShortlistSheet", lambda creds, sid="": ShortlistSheet(creds, sid, api=shortlist))
     monkeypatch.setattr(cli, "AI", lambda *a: ai)
-    monkeypatch.setattr(cli, "Reader", lambda: Reader(get=FakeWeb(TOPIC_WEB)))
+    monkeypatch.setattr(cli, "Reader", lambda log=None: Reader(get=FakeWeb(TOPIC_WEB), log=log))
     assert cli.main(["connect", SHEET_ID]) == 0
     return NS(finder=finder.tabs, shortlist=shortlist, ai=ai)
 
@@ -450,10 +492,11 @@ def test_topics_with_a_winner_then_ticks_then_deeper(program, finds, capsys):
     assert json.dumps(program.finder["OLD_Defence"]) == old
 
     rows[1][0] = True
-    before = json.dumps(program.finder)
+    before = json.dumps({k: v for k, v in program.finder.items() if k != LOG_TAB})
     assert cli.main(["picked"]) == 0 and "(Arun Desai)" in capsys.readouterr().out
     assert cli.main(["deeper"]) == 0
-    assert json.dumps(program.finder) == before  # the deeper search only writes to its own Sheet
+    # Apart from the log, the deeper search only writes to its own Sheet.
+    assert json.dumps({k: v for k, v in program.finder.items() if k != LOG_TAB}) == before
     assert [row[1] for row in program.shortlist.tabs["Bomb disposal experts"]] == ["Person", "Arun Desai"]
     plan = [p for step, p in program.ai.asked if step == "plan"][-1]
     assert "Find more like them:\n- Arun Desai" in plan
@@ -571,3 +614,87 @@ def test_a_ticked_topic_of_your_own_gets_people_too(program, capsys):
     program.ai.found = [Result(u, "News") for u in WEB]
     assert cli.main(["deeper"]) == 0
     assert program.shortlist.tabs["Bomb disposal experts"][1][1] == "Arun Desai"
+
+
+# --- the niche map ------------------------------------------------------------------------------
+def test_map_then_tick_then_topics(program, finds, capsys):
+    program.ai.answers["draft kinds"] = {"kinds": [
+        dict(kind="Bomb disposal officers", covers="c", search="bomb disposal officers"),
+        dict(kind="Army doctors", covers="d", search="army doctors")]}
+    program.ai.answers["settle kinds"] = {"kinds": [
+        dict(kind="Bomb disposal officers", covers="c", why="w", people=[1, 9]),
+        dict(kind="Army doctors", covers="d", why="w", people=[]),
+        dict(kind="army doctors", covers="d", why="w", people=[])]}
+    ai = topic_ai(group("Bomb disposal", groups=[1]))
+    program.ai.answers["read topic page"] = ai.answers["read topic page"]
+    program.ai.answers["match groups"] = {"matches": []}
+    assert cli.main(["map", "defence"]) == 0
+    rows = program.finder[MAP_TAB]
+    assert [row[2] for row in rows[1:]] == ["Bomb disposal officers", "Army doctors"]
+    assert "paper-one.example" in rows[1][5] and "Nobody found" in rows[2][5]
+    assert program.finder[BRIEF_TAB][1][0] == "Defence"
+
+    asked = len(program.ai.asked)
+    assert finds(group("Bomb disposal", groups=[1])) == 1  # nothing ticked, so nothing is spent
+    assert "Nothing is ticked" in capsys.readouterr().err and len(program.ai.asked) == asked
+    rows[1][0] = True
+    assert finds(group("Bomb disposal", groups=[1])) == 0
+    assert "1. Bomb disposal officers: c" in [p for s, p in program.ai.asked if s == "plan topics"][0]
+    assert tab(program.finder["Defence"], "Winner") == [("Arun Desai",)]
+
+
+# --- the log ------------------------------------------------------------------------------------
+def logged(program):
+    """The Run log as (step, what, result, details)."""
+    return [tuple(row[2:6]) for row in program.finder[LOG_TAB][1:]]
+
+
+def test_the_log_shows_what_a_run_did_and_did_not_do(program, finds):
+    TOPIC_WEB["https://blocked.example/x"] = 403
+    program.ai.found = [Result(u, "News") for u in TOPIC_WEB]
+    program.ai.answers["match groups"] = {"matches": [dict(group=1, winner=1)]}
+    try:
+        assert finds(group("Bomb disposal", groups=[1]), group("Elsewhere"), brief=["Officers\nPhD scholars"]) == 0
+    finally:
+        del TOPIC_WEB["https://blocked.example/x"]
+    lines = logged(program)
+    steps = {}
+    for step, what, result, details in lines:
+        steps.setdefault(step, []).append(f"{what} | {result} | {details}")
+    assert lines[0][0] == "START" and "version" in lines[0][2] and lines[-1][0] == "END"
+    assert "groups: PhD scholars" in steps["brief"][0]
+    assert any("PhD scholars |" in s for s in steps["search"])  # the AI planned none for this group
+    assert any("blocked.example/x | NOT OPENED" in s for s in steps["page"])
+    assert any("DROPPED Made Up: name not on the page" in s for s in steps["names on a page"])
+    assert any("Elsewhere | DROPPED: outside the groups" in s for s in steps["topic"])
+    assert any("Anita Rao | NOT PROVEN: only one page" in s for s in steps["person"])
+    assert "PhD scholars | NO STRONG WINNER | " in steps["group"]
+    assert "web searches" in steps["summary"][0]
+    assert program.finder[LOG_TAB][1][0] == program.finder[RECORD_TAB][1][0]  # the same run name
+
+
+def test_a_crash_leaves_its_log_without_keys(program, finds, tmp_path):
+    def crash(_):
+        raise ValueError("bad key sk-ant-api03-abc_DEF-123")
+    program.ai.answers["check person"] = crash
+    with pytest.raises(ValueError):
+        finds(group("Bomb disposal"))
+    step, what, result, _ = logged(program)[-1]
+    assert (step, what, result) == ("STOPPED", "ValueError", "bad key [hidden]")
+    files = list((tmp_path / LOG_FOLDER).glob("*.jsonl"))
+    assert len(files) == 1 and "abc_DEF" not in files[0].read_text()
+
+
+def test_lines_that_could_not_be_sent_go_with_the_next_run(tmp_path, capsys):
+    sent = []
+
+    def fail(_lines):
+        raise OSError("no internet")
+    log = RunLog("run 1", tmp_path)
+    log.add("page", "a")
+    log.send(NS(add_log=fail))
+    assert "It is kept in" in capsys.readouterr().out and len(log.lines) == 1
+    log.path.open("a").write('{"run": "cut o')
+    for _ in range(2):  # the second time there is nothing left to send
+        send_leftovers(tmp_path, NS(add_log=sent.extend))
+    assert [line["subject"] for line in sent] == ["a"]

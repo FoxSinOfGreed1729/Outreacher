@@ -7,6 +7,7 @@ guestfinder.yaml
 
 # Local data
 outreach.db
+guestfinder-logs/
 *.db-journal
 
 # Python

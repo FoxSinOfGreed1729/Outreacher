@@ -20,6 +20,8 @@ from urllib.robotparser import RobotFileParser
 
 import requests
 
+from .runlog import RunLog
+
 AGENT = "GuestFinder"
 HEADERS = {"User-Agent": f"Mozilla/5.0 (X11; Linux x86_64) {AGENT}/1.0"}
 NEVER_OPEN = ("linkedin.com", "youtube.com", "youtu.be", "facebook.com", "instagram.com", "x.com",
@@ -54,6 +56,12 @@ class Page:
         wanted = _letters(quote)
         return len(wanted) >= 20 and wanted in _letters(self.text)
 
+    def names(self, name: str) -> bool:
+        """True if the page gives this person's full name, not only a word of it."""
+        words = name_words(name)
+        ends = _spots([words[0], words[-1]], self.text) if len(words) > 1 else _spots(words, self.text)
+        return bool(words) and bool(ends or "".join(words).lower() in _letters(self.text))
+
     def about(self, name: str, width: int = 1000, limit: int = 12_000) -> str:
         """The parts of the page around this person's name. Empty if the name isn't there."""
         spots = _name_spots(name, self.text)
@@ -72,8 +80,9 @@ class Page:
 class Reader:
     """Opens pages, remembers them for the run, and counts what could not be opened."""
 
-    def __init__(self, get=requests.get, pause=time.sleep):
+    def __init__(self, get=requests.get, pause=time.sleep, log: RunLog | None = None):
         """Tests pass stand-ins for ``get`` and ``pause``."""
+        self.log = log or RunLog()
         self._get, self._pause = get, pause
         self._pages: dict[str, Page | None] = {}
         self._robots: dict[str, RobotFileParser | None] = {}
@@ -93,6 +102,9 @@ class Reader:
                 self.opened += page is not None
                 if problem:
                     self.failed[problem] += 1
+                self.log.add("page", url, f"NOT OPENED: {problem}" if problem else "opened",
+                             f"{page.title} | {len(page.text)} characters, {page.published or 'no date'}"
+                             if page else "")
         return page
 
     def _load(self, url: str) -> tuple[Page | None, str]:
@@ -232,11 +244,16 @@ def _name_spots(name: str, text: str) -> list[int]:
     if len(longest) >= 5:  # copes with "Rama Rao" against "Ramarao"
         tries.append([longest])
     for attempt in tries:
-        pattern = r"\b" + r"\W+(?:\w\W+)?".join(map(re.escape, attempt)) + r"\b"
-        spots = [m.start() for m in re.finditer(pattern, text, flags=re.I)]
+        spots = _spots(attempt, text)
         if spots:
             # Once the full name is found, later mentions usually use one word of it.
             if len(longest) >= 5:
-                spots += [m.start() for m in re.finditer(rf"\b{re.escape(longest)}\b", text, flags=re.I)]
+                spots += _spots([longest], text)
             return sorted(set(spots))
     return []
+
+
+def _spots(words: list[str], text: str) -> list[int]:
+    """Where these words follow each other, with at most one initial between them."""
+    pattern = r"\b" + r"\W+(?:\w\W+)?".join(map(re.escape, words)) + r"\b"
+    return [m.start() for m in re.finditer(pattern, text, flags=re.I)] if words else []

@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from guestfinder.sheet import BRIEF_TAB, SHOW_TAB, TOPIC_FIELDS, SheetError, TopicSheet, sheet_id_from, topic_tab
+from guestfinder.sheet import BRIEF_TAB, MAP_TAB, SHOW_TAB, TOPIC_FIELDS, SheetError, TopicSheet, sheet_id_from, topic_tab
 from guestfinder.topics import build_prompt
 
 TOPIC_HEADERS = list(TOPIC_FIELDS)
@@ -40,7 +40,8 @@ class FakeSheets:
         return NS(execute=lambda **_: {"replies": replies})
 
     def values(self):
-        return NS(get=self._get, update=self._update)
+        return NS(get=self._get, update=self._update, append=self._append,
+                  batchGet=self._batch_get)
 
     def _get(self, spreadsheetId, range):
         tab, cell = re.fullmatch(r"'(.+)'(?:!A1:([A-Z])1)?", range).groups()
@@ -48,6 +49,15 @@ class FakeSheets:
                 for row in self.tabs[tab.replace("''", "'")]]
         rows = [rows[0][:ord(cell) - 64]] if cell and rows else rows
         return NS(execute=lambda **_: {"values": rows} if rows else {})
+
+    def _batch_get(self, spreadsheetId, ranges):
+        return NS(execute=lambda **_: {"valueRanges": [
+            self._get(spreadsheetId, r).execute() for r in ranges]})
+
+    def _append(self, spreadsheetId, range, valueInputOption, insertDataOption, body):
+        assert valueInputOption == "RAW"
+        self.tabs[re.fullmatch(r"'(.+)'!A1", range)[1]] += body["values"]
+        return NS(execute=lambda **_: {})
 
     def _update(self, spreadsheetId, range, valueInputOption, body):
         assert valueInputOption == "RAW"
@@ -140,10 +150,36 @@ def test_sheet_links():
 def test_the_search_brief_is_read_line_by_line():
     fake = FakeSheets()
     sheet = TopicSheet(None, api=fake)
-    assert sheet.brief("Defence") == {"groups": [], "must": [], "never": []}  # no such tab yet
+    assert sheet.brief("Defence") == {"groups": [], "must": [], "never": [], "details": {}}  # no such tab yet
     sheet.create()
     assert BRIEF_TAB in fake.tabs and sheet.briefs() == []
     fake.tabs[BRIEF_TAB].append(["defence", "- ISRO founders\n\n• DRDO", "Retired"])
-    assert sheet.brief("Defence") == {"groups": ["ISRO founders", "DRDO"], "must": ["Retired"], "never": []}
+    assert sheet.brief("Defence") == {
+        "groups": ["ISRO founders", "DRDO"], "must": ["Retired"], "never": [], "details": {}}
     with pytest.raises(SheetError):
         sheet.niche_tab("search brief")
+
+
+def test_ticked_kinds_become_the_groups():
+    fake = FakeSheets()
+    sheet = TopicSheet(None, api=fake)
+    sheet.add_kinds("Corporate", [dict(kind="Founders", covers="People who started."), dict(kind="Lawyers")])
+    rows = fake.tabs[MAP_TAB]
+    assert [row[:3] for row in rows[1:]] == [[False, "Corporate", "Founders"], [False, "Corporate", "Lawyers"]]
+    assert sheet.brief("corporate")["groups"] == []
+    rows[1][0], rows[1][6] = "TRUE", "not tech"
+    rows.append(["TRUE", "", "Whistleblowers"])  # typed by hand, without the niche
+    brief = sheet.brief("corporate")
+    assert brief["groups"] == ["Founders", "Whistleblowers"]
+    assert brief["details"]["Founders"] == "People who started. The team's note: not tech"
+    prompt = build_prompt("Corporate", {}, [], brief)
+    assert "1. Founders: People who started. The team's note: not tech\n2. Whistleblowers" in prompt
+
+
+def test_a_new_niche_starts_with_your_last_rules():
+    fake = FakeSheets()
+    sheet = TopicSheet(None, api=fake)
+    assert sheet.add_rules("Defence")
+    fake.tabs[BRIEF_TAB][1][2] = "My own rule"
+    assert sheet.add_rules("Corporate") and not sheet.add_rules("corporate")
+    assert sheet.brief("Corporate")["must"] == ["My own rule"] and sheet.brief("Corporate")["never"]

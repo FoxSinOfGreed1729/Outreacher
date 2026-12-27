@@ -27,6 +27,7 @@ from outreach.finding import name_key
 
 from .ai import AI, NUMBER, TEXT, YES_NO, AIError, Result, StopRun, many, record
 from .pages import MAX_TEXT, Page, Reader, may_open, name_words, same_article, site_of
+from .runlog import RunLog
 
 WORKERS = 4  # requests at the same time
 PAGES_PER_ROUND = 12
@@ -102,17 +103,26 @@ changed. A quote that is not on the page is thrown away by a later check.
 WRITE = """You write one row of a guest shortlist for a podcast team in India. Use only facts in the quotes.
 If a quote doesn't say it, leave it out. Plain, short English. No praise words.
 
-- who: one or two sentences on who the person is and what they do now.
-- episode: two or three sentences telling the story that would make people watch. Be concrete.
+- who: one or two sentences on who the person is and what they do now, as a list.
+- episode: a list of two or three sentences telling the story that would make people watch. Be concrete. Tell
+  only what happened. Never write about the episode itself, such as "the talk can cover".
 - real_story: true only if there is a specific event or achievement that could carry an hour. A job
   title, a long career or an award on its own is not a story.
-- fits: true only if the person fits the topic and the notes about the show.
-  False if a quote shows they break one of the team's rules.
-- reason: one short sentence explaining real_story and fits."""
+- in_topic: true only if the person themselves is the kind of person in "What it covers". Compare what
+  they are with each part of it. Someone who only works with such people, comments on them or gets
+  money from them is not one: a founder who talks about investors is not an investor.
+- fits: true only if the person suits the notes about the show. False if a quote shows they break one
+  of the team's rules.
+- reason: one short sentence explaining any answer that is false."""
 
-VERIFY = """You are a strict fact checker. Compare the text with the quotes. List every statement in the
-text that the quotes do not clearly support, including wrong numbers, dates, places and roles, and
-anything exaggerated. An empty list means everything is supported."""
+VERIFY = """You are a strict fact checker. Compare the numbered sentences with the quotes. Go through every
+statement in them: numbers, dates, places, roles, events.
+
+- sentence: the number of the sentence it is in.
+- supported: false if the quotes do not clearly say it, or if it is exaggerated. Past and present
+  matter: "was a member" does not support "is a member".
+- main: true if the statement is about who the person is, or is part of the main story. False only for
+  a side detail that could be left out without changing either."""
 
 PROFILE = """You prepare a fuller profile of one podcast guest, using numbered extracts from web pages. Use only
 pages that are clearly about this person. Copy every quote exactly from the page with that number.
@@ -141,8 +151,10 @@ SCHEMAS = {
                            now=many(_PROOF), service=many(_PROOF), problems=many(_PROBLEM),
                            rules=many(record(rule=NUMBER, verdict={"type": "string", "enum": _VERDICTS},
                                              page=NUMBER, quote=TEXT))),
-    "write row": record(who=TEXT, episode=TEXT, real_story=YES_NO, fits=YES_NO, reason=TEXT),
-    "verify row": record(unsupported=many(TEXT)),
+    "write row": record(who=many(TEXT), episode=many(TEXT), real_story=YES_NO, in_topic=YES_NO,
+                        fits=YES_NO, reason=TEXT),
+    "verify row": record(statements=many(record(sentence=NUMBER, statement=TEXT, supported=YES_NO,
+                                                   main=YES_NO))),
     "profile": record(angles=many(record(text=TEXT, page=NUMBER, quote=TEXT)),
                       interviews=many(record(page=NUMBER, what=TEXT)),
                       contact=many(record(how=TEXT, page=NUMBER, quote=TEXT)),
@@ -179,10 +191,12 @@ class Person:
 class Researcher:
     """Runs the searches and checks for one run of the program."""
 
-    def __init__(self, ai: AI, reader: Reader, show: dict[str, str], say=print, today: date | None = None):
+    def __init__(self, ai: AI, reader: Reader, show: dict[str, str], say=print, today: date | None = None,
+                 log: RunLog | None = None):
         """``show`` is the About the show tab. ``say`` prints progress."""
         self.ai, self.reader, self.show, self.say = ai, reader, show, say
         self.today = today or date.today()
+        self.log = log or RunLog()
         self.found_by: dict[str, str] = {}  # page address -> the first search that found it
 
     # --- the topic ------------------------------------------------------------
@@ -216,6 +230,7 @@ class Researcher:
         except AIError:
             return people  # they are already in the order they looked best before the checks
         best = numbered(answer["numbers"], people)
+        self.log.add("rank", topic["topic"], " > ".join(p.name for p in best))
         return best + [p for p in people if p not in best]
 
     def _find_people(self, topic: dict, want: int, rounds: int, check: int, skip: set[str],
@@ -225,6 +240,9 @@ class Researcher:
         seen, searched, opened, proven = set(skip), [], set(), 0
         for number in range(1, rounds + 1):
             candidates = [c for c in known if person_key(c.name) not in seen]
+            already = [c.name for c in known if person_key(c.name) in skip]
+            if already and number == 1:
+                self.log.add("left out", topic["topic"], "already in the Sheet or checked", already)
             if number > 1 or len(candidates) < check:
                 self.say(f"  Round {number}: searching")
                 searches = self._plan(topic, searched, checked, liked)
@@ -270,7 +288,8 @@ class Researcher:
         listed = "\n".join(f"{i}. {r.title} | {r.url}" for i, r in enumerate(results, 1))
         answer = self._ask("pick pages", PICK_PAGES, f"{self._brief(topic)}\n\nSearch results:\n{listed}"
                            f"\n\nChoose up to {PAGES_PER_ROUND}.", effort="low")
-        return [r.url for r in numbered(answer["numbers"], results)][:PAGES_PER_ROUND]
+        return self.picked(f"for {topic['topic']}", results,
+                           numbered(answer["numbers"], results)[:PAGES_PER_ROUND])
 
     def _read_pages(self, topic: dict, urls: list[str]) -> list[Candidate]:
         """Open pages and list the people they name, joining the same person across pages."""
@@ -280,8 +299,7 @@ class Researcher:
                 return []
             answer = self._ask("read page", READ_PAGE, f"Topic: {topic['topic']}. {topic['covers']}\n"
                                f"{rules_text(topic)}\nPage: {page.title}\n\n{page.text[:MAX_TEXT]}", effort="low")
-            # A name or sentence that isn't on the page was made up, so it is dropped.
-            return [(p, url) for p in answer["people"] if page.about(p["name"]) and page.has(p["quote"])]
+            return [(p, url) for p in self.on_page(page, answer["people"])]
 
         return _merged(Candidate(p["name"].strip(), p["role"], p["story"], [url])
                        for people in self.each(read, urls) for p, url in people)
@@ -293,7 +311,31 @@ class Researcher:
         listed = "\n".join(f"{i}. {p.name}, {p.role}. {p.story}" for i, p in enumerate(people, 1))
         answer = self._ask("choose people", CHOOSE, f"{self._brief(topic, liked)}\n\nPeople:\n{listed}"
                            f"\n\nChoose up to {most}.")
-        return numbered(answer["numbers"], people)[:most]
+        chosen = numbered(answer["numbers"], people)[:most]
+        self.log.add("choose who to check", topic["topic"], ", ".join(p.name for p in chosen) or "nobody",
+                     ["Not chosen:"] + [f"{p.name}, {p.role}. {p.story}" for p in people if p not in chosen])
+        return chosen
+
+    def picked(self, purpose: str, results: list[Result], chosen: list[Result]) -> list[str]:
+        """Log which search results will be opened, and return their addresses."""
+        self.log.add("choose pages", purpose, f"{len(chosen)} of {len(results)} results",
+                     ["Not chosen:"] + [f"{r.title} | {r.url}" for r in results if r not in chosen])
+        return [r.url for r in chosen]
+
+    def on_page(self, page: Page, people: list[dict]) -> list[dict]:
+        """The people whose name and sentence really are on the page. The rest were made up."""
+        kept, dropped = [], []
+        for person in people:
+            problem = ("no usable name" if not person_key(person["name"])
+                       else "name not on the page" if not page.about(person["name"])
+                       else "sentence not on the page" if not page.has(person["quote"]) else "")
+            if problem:
+                dropped.append(f"DROPPED {person['name']}: {problem}. \"{person['quote']}\"")
+            else:
+                kept.append(person)
+        self.log.add("names on a page", page.url, f"{len(kept)} kept, {len(dropped)} dropped",
+                     [f"{p['name']}: {p['story']}" for p in kept] + dropped)
+        return kept
 
     # --- one person -----------------------------------------------------------
     def check(self, candidate: Candidate, topic: dict) -> Person:
@@ -310,6 +352,8 @@ class Researcher:
             raise
         except AIError as exc:
             person.failed = f"the check could not finish: {exc}"
+        self.log.add("person", person.name, f"NOT PROVEN: {person.failed}" if person.failed else "proven",
+                     [f"Topic: {person.topic}", *person.check_first])
         return person
 
     def _judge(self, person: Person, topic: dict, pages: list[Page]) -> None:
@@ -326,12 +370,26 @@ class Researcher:
                                     for k in ("who", "story", "now", "service"))
         problems = []
         for problem in found["problems"]:
+            # "Page 2" means nothing outside this step, so name the site instead.
+            problem["text"] = re.sub(r"\b[Pp]age (\d+)", lambda m: site_of(pages[int(m[1]) - 1].url)
+                                     if 1 <= int(m[1]) <= len(pages) else m[0], problem["text"])
             if self._proven([problem], pages, mine, person.name):
                 problems.append((problem["kind"], problem["text"]))
             elif problem["kind"] in ("died", "allegation", "still_serving"):
                 problems.append(("other", f"Possible, not confirmed: {problem['text']}"))
 
         broken, unknown = self._rules(found["rules"], topic, pages, mine, person.name)
+        lost = []  # quotes that are not on the page the AI said, or are about someone else
+        for kind in ("who", "story", "now", "service", "problems", "rules"):
+            lost += [f"{kind}, page {c['page']}: \"{c['quote']}\"" for c in found[kind]
+                     if c["quote"] and not self._proven([c], pages, mine, person.name)]
+        self.log.add("check of a person", person.name,
+                     f"{len(mine)} of {len(pages)} pages are about them; quotes kept: who {len(who)}, "
+                     f"story {len(story)}, now {len(now)}",
+                     [f"Page {n}: {p.url}" + ("" if n in mine else " (someone else)")
+                      for n, p in enumerate(pages, 1)]
+                     + [f"Rule {r['rule']}: {r['verdict']}. \"{r['quote']}\"" for r in found["rules"]]
+                     + ["Quotes thrown away:"] * bool(lost) + lost)
 
         # Two sites count as separate only if one isn't a copy of the other.
         sources: list[Page] = []
@@ -367,7 +425,7 @@ class Researcher:
             person.check_first.append(
                 "Confirm what they do now: " + (f"the newest page about it is from {max(dates):%B %Y}."
                                                 if dates else "no dated page shows it."))
-        if not service and _served(person.who):
+        if not service and not topic.get("must") and _served(person.who):
             person.check_first.append("Confirm how many years they served.")
 
     def _rules(self, verdicts: list[dict], topic: dict, pages: list[Page], mine: set[int],
@@ -388,25 +446,50 @@ class Researcher:
     def _write(self, person: Person, topic: dict, quotes: list[tuple[str, Page]]) -> dict | None:
         """Write the row from proven quotes only, then fact check it. None if it fails."""
         facts = "\n".join(f'- "{quote}" ({page.published or "no date"})' for quote, page in quotes)
-        request = (f"Person: {person.name}\nTopic: {topic['topic']}\n{self._show()}\n{rules_text(topic)}"
+        request = (f"Person: {person.name}\nTopic: {topic['topic']}\nWhat it covers: "
+                   f"{topic.get('covers') or topic['topic']}\n{self._show()}\n{rules_text(topic)}"
                    f"\n\nQuotes:\n{facts}")
         complaint = ""
-        for _ in range(2):  # one chance to correct it
+        for _ in range(3):  # two chances to correct it
             row = self._ask("write row", WRITE, request + complaint)
-            if not row["fits"] or not row["real_story"]:
-                person.failed = row["reason"] or "no story strong enough for an episode"
+            if not (row["in_topic"] and row["fits"] and row["real_story"] and row["who"] and row["episode"]):
+                reason = row["reason"] or "no story strong enough for an episode"
+                person.failed = ("" if row["in_topic"] else "not the kind of person in this topic: ") + reason
                 return None
-            text = f"{row['who']} {row['episode']}"
-            checked = self._ask("verify row", VERIFY, f"Text:\n{text}\n\nAbout: {person.name}\n"
-                                f"Quotes:\n{facts}", effort="low")
-            wrong = checked["unsupported"] + [f"The number {n} is not in the quotes."
-                                              for n in sorted(_numbers(text) - _numbers(facts))]
+            wrong = self._unsupported(person.name, row, facts)
             if not wrong:
-                return row
+                return _joined(row)
+            self.log.add("fact check", person.name, f"{len(wrong)} statement(s) to correct",
+                         [("main: " if w["main"] else "side detail: ") + w["statement"] for w in wrong])
             complaint = "\n\nYour last version had statements the quotes don't support. Remove them:\n- " \
-                        + "\n- ".join(wrong)
-        person.failed = f"the story could not be fully backed up: {wrong[0]}"
+                        + "\n- ".join(w["statement"] for w in wrong)
+        # A wrong side detail is cut out. A wrong main fact is never let through.
+        main = next((w for w in wrong if w["main"]), None)
+        if not main:
+            cut = {w["sentence"] for w in wrong}
+            count = len(row["who"])
+            row["who"] = [s for n, s in enumerate(row["who"], 1) if n not in cut]
+            row["episode"] = [s for n, s in enumerate(row["episode"], count + 1) if n not in cut]
+            # What is left is checked again, because it has to stand on its own.
+            if row["who"] and row["episode"]:
+                wrong = self._unsupported(person.name, row, facts)
+                if not wrong:
+                    self.log.add("fact check", person.name, "wrong side details cut out")
+                    return _joined(row)
+        person.failed = f"the story could not be fully backed up: {(main or wrong[0])['statement']}"
         return None
+
+    def _unsupported(self, name: str, row: dict, facts: str) -> list[dict]:
+        """The statements in a row that the quotes don't support."""
+        sentences = row["who"] + row["episode"]
+        listed = "\n".join(f"{n}. {sentence}" for n, sentence in enumerate(sentences, 1))
+        checked = self._ask("verify row", VERIFY, f"Text:\n{listed}\n\nAbout: {name}\nQuotes:\n{facts}",
+                            effort="low")
+        wrong = [c for c in checked["statements"] if not c["supported"]]
+        # Numbers are checked by plain code too, and always count as main facts.
+        return wrong + [{"sentence": n, "main": True, "statement": f"The number {number} is not in the quotes."}
+                        for n, sentence in enumerate(sentences, 1)
+                        for number in sorted(_numbers(sentence) - _numbers(facts))]
 
     def profile(self, person: Person) -> Person:
         """Add other angles, past interviews and ways to reach them to a proven person."""
@@ -458,12 +541,14 @@ class Researcher:
         waiting = [r.url for r in unique(results) if may_open(r.url) and r.url not in urls]
         # Pages on sites not used yet come first, because separate sources matter most.
         waiting.sort(key=lambda url: site_of(url) in sites)
+        maybe = []  # pages with only the surname are often about someone else, so they come last
         for start in range(0, min(len(waiting), 16), WORKERS):
             if len(pages) >= most:
                 break
-            opened = self.each(self.reader.open, waiting[start:start + WORKERS])
-            pages += [p for p in opened if p.about(name)]
-        return pages[:most]
+            for page in self.each(self.reader.open, waiting[start:start + WORKERS]):
+                if page.about(name):
+                    (pages if page.names(name) else maybe).append(page)
+        return (pages + maybe)[:most]
 
     def _proven(self, claims: list[dict], pages: list[Page], allowed: set[int], name: str) -> list[tuple[str, Page]]:
         """Keep the quotes that really are on the page they were said to come from."""
@@ -475,15 +560,17 @@ class Researcher:
                     kept.append((claim["quote"].strip(), page))
         return kept
 
+    def search(self, query: str) -> list[Result]:
+        """Run one search, and remember which pages it found."""
+        found = self.ai.search(query)
+        self.log.add("search", query, f"{len(found)} results", [f"{r.title} | {r.url}" for r in found])
+        for result in found:
+            self.found_by.setdefault(result.url, query)
+        return found
+
     def search_all(self, searches: list[str]) -> list[Result]:
         """Run several searches, taking turns between them so each one is represented."""
-        def search(query: str) -> list[Result]:
-            found = self.ai.search(query)
-            for result in found:
-                self.found_by.setdefault(result.url, query)
-            return found
-
-        lists = self.each(search, searches)
+        lists = self.each(self.search, searches)
         longest = max(map(len, lists), default=0)
         return [found[i] for i in range(longest) for found in lists if i < len(found)]
 
@@ -496,6 +583,7 @@ class Researcher:
                 raise
             except AIError as exc:
                 self.say(f"  Skipped one step: {exc}")
+                self.log.add("ERROR", str(item)[:200], "skipped one step", exc)
                 return None
         with ThreadPoolExecutor(WORKERS) as pool:
             return [r for r in pool.map(attempt, items) if r]
@@ -576,7 +664,14 @@ def _numbers(text: str) -> set[str]:
     return {n.replace(",", "") for n in re.findall(r"\d[\d,]*", text)} - {""}
 
 
+def _joined(row: dict) -> dict:
+    """A checked row with its sentences put together."""
+    return {**row, "who": " ".join(row["who"]), "episode": " ".join(row["episode"])}
+
+
 def _served(who: str) -> bool:
     """Does this describe someone from the forces or police, who needs 10 years of service?"""
-    return bool(re.search(r"\b(army|navy|naval|air force|police|colonel|major|captain|brigadier|"
-                          r"commander|subedar|havildar|veteran|soldier|nsg|bsf|crpf)\b", who, re.I))
+    force = r"(?i:army|navy|air force|police|nsg|bsf|crpf)"
+    return bool(re.search(r"\b(Colonel|Major|Captain|Brigadier|Commander|Subedar|Havildar|Lieutenant|Admiral|"
+                          r"Air Marshal|(?i:veteran|soldier))\b", who)
+                or re.search(rf"\b(?i:served|serving|retired|former|ex)\b.{{0,40}}\b{force}\b", who))

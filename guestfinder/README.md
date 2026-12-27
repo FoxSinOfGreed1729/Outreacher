@@ -6,8 +6,9 @@ Contacting them is done by hand.
 
 | Step | Command | What you get |
 | --- | --- | --- |
-| 1. Topics | `guests topics "defence"` | 6 topics, each with one winner: a proven guest with a story |
-| 2. Deeper search | `guests deeper` | For each topic you tick: a full profile of the winner, and 2 more people |
+| 1. Map | `guests map "defence"` | The kinds of people in a niche, for you to tick |
+| 2. Topics | `guests topics "defence"` | 6 topics, each with one winner: a proven guest with a story |
+| 3. Deeper search | `guests deeper` | For each topic you tick: a full profile of the winner, and 2 more people |
 
 ## Set up (once)
 
@@ -27,24 +28,27 @@ reads before every search, and the **Search brief** tab. If Google says the sign
 
 1. **Test it first.** `guests check` tries the Sheet, Claude, the web search and opening pages, for a
    rupee or two.
-2. **Write the brief.** In the **Search brief** tab, add one row for each niche, with one item per line
-   in each cell:
-   - **Groups to find:** who to look for. Every topic stays inside these groups.
+2. **Map the niche.** `guests map "defence"` adds about 12 to 15 kinds of people to the **Niche map**
+   tab, such as test pilots or army doctors, with a few names as examples. The names aren't checked
+   yet. Tick the kinds you want, and add your own on the next empty row.
+3. **Read the rules.** The **Search brief** tab has one row for each niche. A new niche starts with the
+   rules of the one before. Change them if you like, with one item per line in each cell:
    - **Must be true of everyone:** for example "Has spoken in public before".
    - **Never include:** for example "Politicians".
+   - **Groups to find:** leave this empty if you use the map. Anything here is searched as well.
 
    Being alive, not in government service, and having a specific story are always required, so they
-   don't need a line. A niche without a row is searched widely.
-3. **Get the topics.**
+   don't need a line.
+4. **Get the topics.**
    ```bash
    guests topics "defence"
    ```
    The niche gets its own tab. Each row is a topic with its winner, the winner's story, the proof and
    a second winner if more than one person was proven. The end of the run says who was found for each
    group, and which had no strong winner.
-4. **Tick** Pick on the rows you like. A few words in **Your notes** on why help too. You can also
+5. **Tick** Pick on the rows you like. A few words in **Your notes** on why help too. You can also
    type a topic of your own on the next empty row and tick it.
-5. **Go deeper.** `guests deeper` creates a second Sheet, **Guest shortlist**, the first time. It has
+6. **Go deeper.** `guests deeper` creates a second Sheet, **Guest shortlist**, the first time. It has
    one tab per topic, with the winner first. It starts from the winner and the second winner without
    finding or proving them again, and searches only for who is still missing. To leave out a second
    winner, delete their name from the cell. Everyone there has other angles, past interviews and
@@ -57,19 +61,23 @@ reads before every search, and the **Search brief** tab. If Google says the sign
   other tabs don't count as repeats, and everyone can be considered again.
 - **Improve the search:** the **Search record** tab lists everyone each topics run checked, with the
   result, the reason, the pages read and the search that found them. New runs go below older ones.
+- **See everything a run did:** the **Run log** tab has each search and its results, pages opened or
+  blocked, names found and dropped, how topics were formed, errors and costs. It is kept even if the
+  run stops halfway, with a copy in `guestfinder-logs/` on your computer. Keys are blanked out. Delete
+  old rows whenever you like.
 
 | Option | For | Meaning |
 | --- | --- | --- |
-| `--count 5` | topics | How many topics to add (6) |
+| `--count 5` | topics | How many topics to add (6, or one for each kind you ticked if that is more) |
 | `--check 5` | topics | How many people to check per topic before choosing (3). More gives a better choice, and costs more |
 | `--people 3` | deeper | How many more people per topic, besides the winner (2) |
-| `--limit 300` | topics, deeper | Stop when this run has cost about this many rupees (500) |
+| `--limit 300` | map, topics, deeper | Stop when this run has cost about this many rupees (500) |
 | `--again` | deeper | Search topics that were already done, for more people |
 
 ## How it finds topics
 
 Topics come from the web, not from the AI's memory. The program searches the niche about 12 ways,
-sharing the searches between your groups. It opens up to 20 pages, lists the real people they tell
+with at least two searches for each of your groups. It opens up to 20 pages, lists the real people they tell
 about, and groups those people into topics. Then it searches again for topics that are still thin.
 Plain code confirms that each person is really on the page. A topic needs at least two real people,
 unless it is the only one for a group in your brief.
@@ -85,8 +93,10 @@ each promising person again. The AI must copy the sentence that proves each clai
 confirms that sentence is really on the page. To be proven, a person needs:
 
 - two separate sites that say who they are (a reprint of the same article doesn't count),
-- a specific story, with every number and statement backed by those sentences,
-- to be alive, out of uniform or full-time government service, and a fit for the topic and the show.
+- a specific story, with every number and statement backed by those sentences (a wrong side detail is
+  cut out; a wrong main fact fails the person),
+- to be the kind of person the topic covers,
+- to be alive, out of uniform or full-time government service, and a fit for the show.
 
 They must also break none of the rules in your brief. A rule counts as broken only if a sentence on a
 page shows it. A "must" rule that no page confirms is listed under **Check first**, and counts against

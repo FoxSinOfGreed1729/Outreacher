@@ -4,6 +4,7 @@ The `guests` command.
     guests check                 test the key, the search, page opening and the Sheet
     guests connect <link>        use an existing Guest finder Sheet
     guests new-sheet             or create a fresh one
+    guests map "defence"         list the kinds of people in a niche, for you to tick
     guests topics "defence"      find topics on the web, each with one winner: a proven guest
     guests picked                list what you ticked
     guests deeper                profile the winners you ticked and find 2 more people for each topic
@@ -16,6 +17,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+import traceback
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 
@@ -26,9 +30,11 @@ from outreach.config import Settings, load_settings
 from outreach.google_auth import LoginNeeded, get_credentials
 
 from .ai import RUPEES_PER_DOLLAR, AI, AIError, StopRun
+from .nichemap import map_niche
 from .pages import Reader
 from .research import Candidate, Person, Researcher, person_key
-from .sheet import BRIEF_TAB, NOT_PROVEN, SheetError, ShortlistSheet, TopicSheet, sheet_id_from
+from .runlog import LOG_FOLDER, RunLog, send_leftovers, version
+from .sheet import BRIEF_TAB, MAP_TAB, NOT_PROVEN, SheetError, ShortlistSheet, TopicSheet, sheet_id_from
 from .topics import find_topics, match_groups, topic_key
 
 CONFIG_FILE = "guestfinder.yaml"  # the Sheet IDs, which topics are done and who was proven; not committed
@@ -43,9 +49,12 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("connect", help="use an existing Guest finder Sheet")
     c.add_argument("link", help="the Sheet's link, in quotes")
     sub.add_parser("new-sheet", help="create a new Guest finder Sheet")
+    m = sub.add_parser("map", help="list the kinds of people in a niche, for you to tick")
+    m.add_argument("niche", help='the broad niche, e.g. "corporate"')
     t = sub.add_parser("topics", help="find topics on the web, each with one proven winner")
     t.add_argument("niche", help='the broad niche, e.g. "corporate"; it becomes the tab name')
-    t.add_argument("--count", type=int, default=6, help="how many topics to add (default 6)")
+    t.add_argument("--count", type=int,
+                   help="how many topics to add (default 6, or one for each kind you ticked if that is more)")
     t.add_argument("--check", type=int, default=3, metavar="PEOPLE",
                    help="how many people to check for each topic before choosing (default 3)")
     sub.add_parser("picked", help="list what you ticked")
@@ -54,11 +63,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="people wanted per topic besides the winner (default 2)")
     d.add_argument("--again", action="store_true",
                    help="search topics again that were already done, for more people")
-    for command in (t, d):
+    for command in (m, t, d):
         command.add_argument("--limit", type=float, default=500, metavar="RUPEES",
                              help="stop when the run has cost this much (default 500)")
     args = parser.parse_args(argv)
-    if not 1 <= getattr(args, "count", 1) <= 30:
+    if getattr(args, "count", None) is not None and not 1 <= args.count <= 30:
         parser.error("--count must be between 1 and 30")
     if not 1 <= getattr(args, "check", 1) <= 10:
         parser.error("--check must be between 1 and 10")
@@ -106,41 +115,103 @@ def _run(args) -> None:
 
     if args.command == "check":
         _check(settings, sheet)
+    elif args.command == "map":
+        with _logged(settings, sheet, args) as log:
+            _map(settings, sheet, args, log)
     elif args.command == "topics":
-        _topics(settings, state, sheet, args)
+        with _logged(settings, sheet, args) as log:
+            _topics(settings, state, sheet, args, log)
     elif args.command == "picked":
         topics = sheet.picked()
         for topic in topics:
             print(f"- {topic['niche']}: {topic['topic']} ({topic['person'] or 'no winner yet'})")
         print(f"\n{len(topics)} ticked: {sheet.link}")
     elif args.command == "deeper":
-        _deeper(settings, state, sheet, args)
+        with _logged(settings, sheet, args) as log:
+            _deeper(settings, state, sheet, args, log)
 
 
-def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
+@contextmanager
+def _logged(settings: Settings, sheet: TopicSheet, args) -> Iterator[RunLog]:
+    """Keep a log of a run, and send it to the Sheet however the run ends."""
+    folder = settings.path(LOG_FOLDER)
+    send_leftovers(folder, sheet)
+    log = RunLog(f"{datetime.now():%d %b %Y, %H:%M}", folder)
+    options = [f"{name}: {value}" for name, value in vars(args).items() if name != "command"]
+    log.add("START", f"guests {args.command}", f"version {version()}",
+            [*options, f"model: {settings.claude_model}"])
+    try:
+        yield log
+        log.add("END", f"guests {args.command}", "finished")
+    except BaseException as exc:  # including Ctrl+C; it is only noted here and goes on up
+        where = traceback.extract_tb(exc.__traceback__)[-3:]
+        log.add("STOPPED", type(exc).__name__, exc,
+                [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in where])
+        raise
+    finally:
+        log.send(sheet)
+
+
+def _start(settings: Settings, sheet: TopicSheet, args, log: RunLog) -> Researcher:
+    """Connect to Claude and get ready to research."""
+    ai = _ai(settings, args.limit)
+    log.cost = lambda: ai.rupees
+    return Researcher(ai, Reader(log=log), sheet.about_show(), log=log)
+
+
+def _map(settings: Settings, sheet: TopicSheet, args, log: RunLog) -> None:
+    """List the kinds of people in a niche in the Niche map tab."""
+    niche = sheet.niche_tab(args.niche)
+    work = _start(settings, sheet, args, log)
+    kinds: list[dict] = []
+    try:
+        kinds = map_niche(work, niche, [k["kind"] for k in sheet.kinds(niche)])
+        sheet.add_kinds(niche, kinds)
+        for kind in kinds:
+            print(f"- {kind['kind']}: {kind['covers']}")
+        if sheet.add_rules(niche):
+            print(f"\nAdded a {niche} row to the {BRIEF_TAB} tab, with the rules from your last niche.")
+    finally:
+        _summary(work.ai, work.reader, f"{len(kinds)} kind(s) of people added to the {MAP_TAB} tab",
+                 sheet.link)
+    print(f"Next: tick the kinds you want in the {MAP_TAB} tab, and add your own on the next empty row.\n"
+          f"Read the rules for {niche} in the {BRIEF_TAB} tab. Then run: guests topics \"{args.niche}\"")
+    if niche in sheet.niches() and sheet.is_old(niche):
+        print(f"Before that, rename the old {niche} tab, for example to {niche} old.")
+
+
+def _topics(settings: Settings, state: State, sheet: TopicSheet, args, log: RunLog) -> None:
     """Find topics on the web, then the winner of each, and add them to the niche's tab."""
     tab = sheet.niche_tab(args.niche)
     existing = sheet.topics()
-    if tab in sheet.niches() and sheet.is_old(tab):
+    started = tab in sheet.niches()
+    if started and sheet.is_old(tab):
         raise SheetError(f"The {tab} tab is from the earlier version, without winners. Rename it in the "
                          f"Sheet, for example to {tab} old, and run this again. A new {tab} tab is made.")
     brief = sheet.brief(tab)
+    if not brief["groups"] and sheet.kinds(tab):
+        raise SheetError(f"Nothing is ticked for {tab} in the {MAP_TAB} tab. Tick the kinds of people you "
+                         "want, then run this again.")
+    count = args.count or max(6, len(brief["groups"]))
     print(_describe(tab, brief))
-    work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
+    log.add("brief", tab, _describe(tab, brief),
+            [f"{name}: {line}" for name in ("groups", "must", "never") for line in brief[name]])
+    work = _start(settings, sheet, args, log)
     # Going on with a tab skips who is already in it or failed. A niche started again skips nobody.
     skip = {person_key(t["person"]) for t in existing if t["niche"] == tab and t["person"]}
-    if tab in sheet.niches():
+    if started:
         skip |= {person_key(name) for name in sheet.failed(tab)}
-    run = f"{datetime.now():%d %b %Y, %H:%M}"
     saved: list[dict] = []
     try:
-        topics = find_topics(work, tab, args.count, existing, brief)
+        topics = find_topics(work, tab, count, existing, brief)
+        log.send(sheet)
         if not topics:
             print("No new topics were found that fit the brief and aren't in the Sheet already.")
         for topic in topics:
-            if len(saved) == args.count:
-                break
-            print(f"\n[{len(saved) + 1} of {args.count}] {topic['topic']}: {topic['covers']}", flush=True)
+            if len(saved) == count:
+                log.add("spare topic", topic["topic"], "not needed, there are enough topics")
+                continue
+            print(f"\n[{len(saved) + 1} of {count}] {topic['topic']}: {topic['covers']}", flush=True)
             try:
                 proven, failed = work.find_best({**brief, **topic}, 1, rounds=2, check=args.check,
                                                 skip=skip, known=topic["known"])
@@ -148,10 +219,13 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
                 raise
             except AIError as exc:
                 print(f"  Skipped this topic: {exc}")
+                log.add("ERROR", topic["topic"], "topic skipped", exc)
                 continue
-            sheet.add_record([_record(p, place, run, tab) for place, p in enumerate(proven)]
-                             + [_record(p, -1, run, tab) for p in failed])
+            sheet.add_record([_record(p, place, log.run, tab) for place, p in enumerate(proven)]
+                             + [_record(p, -1, log.run, tab) for p in failed])
             skip |= {person_key(p.name) for p in failed + proven[:1]}
+            log.add("winner", topic["topic"], proven[0].name if proven else "NOBODY PROVEN, topic left out")
+            log.send(sheet)
             if not proven:
                 print("  Nobody could be proven, so this topic is left out.")
                 continue
@@ -165,9 +239,9 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
             if proven[1:]:
                 print(f"  Also proven: {', '.join(p.name for p in proven[1:])}")
             print(f"  Run cost so far: about ₹{work.ai.rupees:.0f}", flush=True)
-        _say_groups(work, brief["groups"], saved)
+        _say_groups(work, brief["groups"], saved, log)
     except StopRun:
-        _say_groups(None, brief["groups"], saved)
+        _say_groups(None, brief["groups"], saved, log)
         raise
     finally:
         _summary(work.ai, work.reader, f"{len(saved)} topic(s) added to the {tab} tab, each with a winner",
@@ -176,15 +250,16 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
         print("Next: tick the topics you like, then run: guests deeper")
 
 
-def _describe(niche: str, brief: dict[str, list[str]]) -> str:
+def _describe(niche: str, brief: dict) -> str:
     """The Search brief in use, so a typing mistake in the Sheet shows before the money is spent."""
     if not any(brief.values()):
-        return f"There is no {niche} row in the {BRIEF_TAB} tab, so the whole niche is searched."
+        return (f"{niche} has no map or brief yet, so the whole niche is searched. For better results, "
+                f"run this first: guests map \"{niche}\"")
     return (f"{BRIEF_TAB} for {niche}: {len(brief['groups'])} group(s) to find, {len(brief['must'])} "
             f"thing(s) that must be true, {len(brief['never'])} to leave out")
 
 
-def _say_groups(work: Researcher | None, groups: list[str], saved: list[dict]) -> None:
+def _say_groups(work: Researcher | None, groups: list[str], saved: list[dict], log: RunLog) -> None:
     """Say who was found for each group in the brief, so none is dropped silently.
 
     Without ``work``, because the run has reached its limit, it goes by the topics' own groups.
@@ -202,10 +277,12 @@ def _say_groups(work: Researcher | None, groups: list[str], saved: list[dict]) -
     print("\nWinners for each group:")
     for group, found in zip(groups, matches):
         names = [saved[i]["person"] for i in dict.fromkeys(found)]
-        print(f"- {group}: {', '.join(names) or 'NO STRONG WINNER'}")
+        winners = ", ".join(names) or "NO STRONG WINNER"
+        print(f"- {group}: {winners}")
+        log.add("group", group, winners)
 
 
-def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
+def _deeper(settings: Settings, state: State, sheet: TopicSheet, args, log: RunLog) -> None:
     """For each ticked topic, profile its winner and find more people."""
     ticked = sheet.picked()
     if not ticked:
@@ -215,17 +292,20 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
     if not state["shortlist_id"]:
         state.save(shortlist_id=shortlist.create())
         print(f"Created the Guest shortlist Sheet: {shortlist.link}")
-    work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
+    work = _start(settings, sheet, args, log)
     done = {person_key(p["person"]) for p in shortlist.people()}
     skip = done | {person_key(p["person"]) for p in ticked + shortlist.unproven()}
     skip |= {person_key(name) for niche in {t["niche"] for t in ticked} for name in sheet.failed(niche)}
-    ticked = [t | sheet.brief(t["niche"]) for t in ticked]
+    briefs = {niche: sheet.brief(niche) for niche in {t["niche"] for t in ticked}}
+    ticked = [t | briefs[t["niche"]] for t in ticked]
     liked = [f"{t['person']}: {t['episode']}" + (f" Their note: {t['notes']}" if t["notes"] else "")
              for t in ticked if t["person"]]
     total = 0
     try:
         for number, topic in enumerate(ticked, 1):
             print(f"\n[{number} of {len(ticked)}] {topic['topic']}", flush=True)
+            log.send(sheet)
+            log.add("topic", topic["topic"], f"winner: {topic['person'] or 'none yet'}")
             again = state.is_done("deepened", topic["niche"], topic["topic"])
             # Start with the people already proven for this topic: the winner, then the others.
             ready = _proven_before(work, state, topic, 0 if again else args.people)
@@ -255,6 +335,7 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
                 raise
             except AIError as exc:
                 print(f"  Left this topic for the next run: {exc}")
+                log.add("ERROR", topic["topic"], "left for the next run", exc)
                 continue
             shortlist.add_unproven([_row(p) for p in failed])
             for person in proven[:want]:
@@ -299,6 +380,7 @@ def _check_again(work: Researcher, row: dict) -> Person:
 
 def _check(settings: Settings, sheet: TopicSheet) -> None:
     """Try each part once, so a problem shows up before a long run."""
+    print(f"Version: {version()}")
     print(f"Google Sheet: working. Niches: {', '.join(sheet.niches()) or 'none yet'}")
     for niche in sheet.briefs():
         print(_describe(niche, sheet.brief(niche)))
@@ -388,6 +470,9 @@ def _record(person: Person, place: int, run: str, niche: str) -> dict:
 
 def _summary(ai: AI, reader: Reader, result: str, link: str) -> None:
     """The last lines of a run: what was added, what it cost, and how many pages opened."""
+    reader.log.add("summary", result, f"{ai.searches} searches, {reader.opened} pages opened"
+                   + _failures(reader), [f"{step}: ₹{cost * RUPEES_PER_DOLLAR:.1f}"
+                                         for step, cost in ai.spent.most_common()])
     steps = ", ".join(f"{step} ₹{cost * RUPEES_PER_DOLLAR:.0f}" for step, cost in ai.spent.most_common(4))
     print(f"\n{result}. Cost: about ₹{ai.rupees:.0f} for {ai.searches} searches and the reading.\n"
           f"Biggest costs: {steps or 'none'}\nPages: {reader.opened} opened{_failures(reader)}\n{link}")
