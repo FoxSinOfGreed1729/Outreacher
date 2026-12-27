@@ -560,16 +560,17 @@ class Researcher:
                     kept.append((claim["quote"].strip(), page))
         return kept
 
+    def search(self, query: str) -> list[Result]:
+        """Run one search, and remember which pages it found."""
+        found = self.ai.search(query)
+        self.log.add("search", query, f"{len(found)} results", [f"{r.title} | {r.url}" for r in found])
+        for result in found:
+            self.found_by.setdefault(result.url, query)
+        return found
+
     def search_all(self, searches: list[str]) -> list[Result]:
         """Run several searches, taking turns between them so each one is represented."""
-        def search(query: str) -> list[Result]:
-            found = self.ai.search(query)
-            self.log.add("search", query, f"{len(found)} results", [f"{r.title} | {r.url}" for r in found])
-            for result in found:
-                self.found_by.setdefault(result.url, query)
-            return found
-
-        lists = self.each(search, searches)
+        lists = self.each(self.search, searches)
         longest = max(map(len, lists), default=0)
         return [found[i] for i in range(longest) for found in lists if i < len(found)]
 

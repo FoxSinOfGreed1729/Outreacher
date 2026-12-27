@@ -4,6 +4,7 @@ The `guests` command.
     guests check                 test the key, the search, page opening and the Sheet
     guests connect <link>        use an existing Guest finder Sheet
     guests new-sheet             or create a fresh one
+    guests map "defence"         list the kinds of people in a niche, for you to tick
     guests topics "defence"      find topics on the web, each with one winner: a proven guest
     guests picked                list what you ticked
     guests deeper                profile the winners you ticked and find 2 more people for each topic
@@ -29,10 +30,11 @@ from outreach.config import Settings, load_settings
 from outreach.google_auth import LoginNeeded, get_credentials
 
 from .ai import RUPEES_PER_DOLLAR, AI, AIError, StopRun
+from .nichemap import map_niche
 from .pages import Reader
 from .research import Candidate, Person, Researcher, person_key
 from .runlog import LOG_FOLDER, RunLog, send_leftovers, version
-from .sheet import BRIEF_TAB, NOT_PROVEN, SheetError, ShortlistSheet, TopicSheet, sheet_id_from
+from .sheet import BRIEF_TAB, MAP_TAB, NOT_PROVEN, SheetError, ShortlistSheet, TopicSheet, sheet_id_from
 from .topics import find_topics, match_groups, topic_key
 
 CONFIG_FILE = "guestfinder.yaml"  # the Sheet IDs, which topics are done and who was proven; not committed
@@ -47,9 +49,12 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("connect", help="use an existing Guest finder Sheet")
     c.add_argument("link", help="the Sheet's link, in quotes")
     sub.add_parser("new-sheet", help="create a new Guest finder Sheet")
+    m = sub.add_parser("map", help="list the kinds of people in a niche, for you to tick")
+    m.add_argument("niche", help='the broad niche, e.g. "corporate"')
     t = sub.add_parser("topics", help="find topics on the web, each with one proven winner")
     t.add_argument("niche", help='the broad niche, e.g. "corporate"; it becomes the tab name')
-    t.add_argument("--count", type=int, default=6, help="how many topics to add (default 6)")
+    t.add_argument("--count", type=int,
+                   help="how many topics to add (default 6, or one for each kind you ticked if that is more)")
     t.add_argument("--check", type=int, default=3, metavar="PEOPLE",
                    help="how many people to check for each topic before choosing (default 3)")
     sub.add_parser("picked", help="list what you ticked")
@@ -58,11 +63,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="people wanted per topic besides the winner (default 2)")
     d.add_argument("--again", action="store_true",
                    help="search topics again that were already done, for more people")
-    for command in (t, d):
+    for command in (m, t, d):
         command.add_argument("--limit", type=float, default=500, metavar="RUPEES",
                              help="stop when the run has cost this much (default 500)")
     args = parser.parse_args(argv)
-    if not 1 <= getattr(args, "count", 1) <= 30:
+    if getattr(args, "count", None) is not None and not 1 <= args.count <= 30:
         parser.error("--count must be between 1 and 30")
     if not 1 <= getattr(args, "check", 1) <= 10:
         parser.error("--check must be between 1 and 10")
@@ -110,6 +115,9 @@ def _run(args) -> None:
 
     if args.command == "check":
         _check(settings, sheet)
+    elif args.command == "map":
+        with _logged(settings, sheet, args) as log:
+            _map(settings, sheet, args, log)
     elif args.command == "topics":
         with _logged(settings, sheet, args) as log:
             _topics(settings, state, sheet, args, log)
@@ -151,33 +159,59 @@ def _start(settings: Settings, sheet: TopicSheet, args, log: RunLog) -> Research
     return Researcher(ai, Reader(log=log), sheet.about_show(), log=log)
 
 
+def _map(settings: Settings, sheet: TopicSheet, args, log: RunLog) -> None:
+    """List the kinds of people in a niche in the Niche map tab."""
+    niche = sheet.niche_tab(args.niche)
+    work = _start(settings, sheet, args, log)
+    kinds: list[dict] = []
+    try:
+        kinds = map_niche(work, niche, [k["kind"] for k in sheet.kinds(niche)])
+        sheet.add_kinds(niche, kinds)
+        for kind in kinds:
+            print(f"- {kind['kind']}: {kind['covers']}")
+        if sheet.add_rules(niche):
+            print(f"\nAdded a {niche} row to the {BRIEF_TAB} tab, with the rules from your last niche.")
+    finally:
+        _summary(work.ai, work.reader, f"{len(kinds)} kind(s) of people added to the {MAP_TAB} tab",
+                 sheet.link)
+    print(f"Next: tick the kinds you want in the {MAP_TAB} tab, and add your own on the next empty row.\n"
+          f"Read the rules for {niche} in the {BRIEF_TAB} tab. Then run: guests topics \"{args.niche}\"")
+    if niche in sheet.niches() and sheet.is_old(niche):
+        print(f"Before that, rename the old {niche} tab, for example to {niche} old.")
+
+
 def _topics(settings: Settings, state: State, sheet: TopicSheet, args, log: RunLog) -> None:
     """Find topics on the web, then the winner of each, and add them to the niche's tab."""
     tab = sheet.niche_tab(args.niche)
     existing = sheet.topics()
-    if tab in sheet.niches() and sheet.is_old(tab):
+    started = tab in sheet.niches()
+    if started and sheet.is_old(tab):
         raise SheetError(f"The {tab} tab is from the earlier version, without winners. Rename it in the "
                          f"Sheet, for example to {tab} old, and run this again. A new {tab} tab is made.")
     brief = sheet.brief(tab)
+    if not brief["groups"] and sheet.kinds(tab):
+        raise SheetError(f"Nothing is ticked for {tab} in the {MAP_TAB} tab. Tick the kinds of people you "
+                         "want, then run this again.")
+    count = args.count or max(6, len(brief["groups"]))
     print(_describe(tab, brief))
     log.add("brief", tab, _describe(tab, brief),
-            [f"{name}: {line}" for name, lines in brief.items() for line in lines])
+            [f"{name}: {line}" for name in ("groups", "must", "never") for line in brief[name]])
     work = _start(settings, sheet, args, log)
     # Going on with a tab skips who is already in it or failed. A niche started again skips nobody.
     skip = {person_key(t["person"]) for t in existing if t["niche"] == tab and t["person"]}
-    if tab in sheet.niches():
+    if started:
         skip |= {person_key(name) for name in sheet.failed(tab)}
     saved: list[dict] = []
     try:
-        topics = find_topics(work, tab, args.count, existing, brief)
+        topics = find_topics(work, tab, count, existing, brief)
         log.send(sheet)
         if not topics:
             print("No new topics were found that fit the brief and aren't in the Sheet already.")
         for topic in topics:
-            if len(saved) == args.count:
+            if len(saved) == count:
                 log.add("spare topic", topic["topic"], "not needed, there are enough topics")
                 continue
-            print(f"\n[{len(saved) + 1} of {args.count}] {topic['topic']}: {topic['covers']}", flush=True)
+            print(f"\n[{len(saved) + 1} of {count}] {topic['topic']}: {topic['covers']}", flush=True)
             try:
                 proven, failed = work.find_best({**brief, **topic}, 1, rounds=2, check=args.check,
                                                 skip=skip, known=topic["known"])
@@ -216,10 +250,11 @@ def _topics(settings: Settings, state: State, sheet: TopicSheet, args, log: RunL
         print("Next: tick the topics you like, then run: guests deeper")
 
 
-def _describe(niche: str, brief: dict[str, list[str]]) -> str:
+def _describe(niche: str, brief: dict) -> str:
     """The Search brief in use, so a typing mistake in the Sheet shows before the money is spent."""
     if not any(brief.values()):
-        return f"There is no {niche} row in the {BRIEF_TAB} tab, so the whole niche is searched."
+        return (f"{niche} has no map or brief yet, so the whole niche is searched. For better results, "
+                f"run this first: guests map \"{niche}\"")
     return (f"{BRIEF_TAB} for {niche}: {len(brief['groups'])} group(s) to find, {len(brief['must'])} "
             f"thing(s) that must be true, {len(brief['never'])} to leave out")
 
@@ -261,7 +296,8 @@ def _deeper(settings: Settings, state: State, sheet: TopicSheet, args, log: RunL
     done = {person_key(p["person"]) for p in shortlist.people()}
     skip = done | {person_key(p["person"]) for p in ticked + shortlist.unproven()}
     skip |= {person_key(name) for niche in {t["niche"] for t in ticked} for name in sheet.failed(niche)}
-    ticked = [t | sheet.brief(t["niche"]) for t in ticked]
+    briefs = {niche: sheet.brief(niche) for niche in {t["niche"] for t in ticked}}
+    ticked = [t | briefs[t["niche"]] for t in ticked]
     liked = [f"{t['person']}: {t['episode']}" + (f" Their note: {t['notes']}" if t["notes"] else "")
              for t in ticked if t["person"]]
     total = 0

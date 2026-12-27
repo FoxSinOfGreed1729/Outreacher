@@ -19,7 +19,7 @@ from guestfinder.ai import AI, AIError, Result, StopRun
 from guestfinder.pages import Page, Reader, may_open, read_html, same_article
 from guestfinder.research import Candidate, Person, Researcher
 from guestfinder.runlog import LOG_FOLDER, RunLog, send_leftovers
-from guestfinder.sheet import BRIEF_FIELDS, BRIEF_TAB, LOG_TAB, OLD_TOPIC_FIELDS, RECORD_TAB, ShortlistSheet, TopicSheet
+from guestfinder.sheet import BRIEF_FIELDS, BRIEF_TAB, LOG_TAB, MAP_TAB, OLD_TOPIC_FIELDS, RECORD_TAB, ShortlistSheet, TopicSheet
 from guestfinder.topics import find_topics
 from tests.test_guestfinder import SHEET_ID, FakeSheets, listed
 
@@ -614,6 +614,33 @@ def test_a_ticked_topic_of_your_own_gets_people_too(program, capsys):
     program.ai.found = [Result(u, "News") for u in WEB]
     assert cli.main(["deeper"]) == 0
     assert program.shortlist.tabs["Bomb disposal experts"][1][1] == "Arun Desai"
+
+
+# --- the niche map ------------------------------------------------------------------------------
+def test_map_then_tick_then_topics(program, finds, capsys):
+    program.ai.answers["draft kinds"] = {"kinds": [
+        dict(kind="Bomb disposal officers", covers="c", search="bomb disposal officers"),
+        dict(kind="Army doctors", covers="d", search="army doctors")]}
+    program.ai.answers["settle kinds"] = {"kinds": [
+        dict(kind="Bomb disposal officers", covers="c", why="w", people=[1, 9]),
+        dict(kind="Army doctors", covers="d", why="w", people=[]),
+        dict(kind="army doctors", covers="d", why="w", people=[])]}
+    ai = topic_ai(group("Bomb disposal", groups=[1]))
+    program.ai.answers["read topic page"] = ai.answers["read topic page"]
+    program.ai.answers["match groups"] = {"matches": []}
+    assert cli.main(["map", "defence"]) == 0
+    rows = program.finder[MAP_TAB]
+    assert [row[2] for row in rows[1:]] == ["Bomb disposal officers", "Army doctors"]
+    assert "paper-one.example" in rows[1][5] and "Nobody found" in rows[2][5]
+    assert program.finder[BRIEF_TAB][1][0] == "Defence"
+
+    asked = len(program.ai.asked)
+    assert finds(group("Bomb disposal", groups=[1])) == 1  # nothing ticked, so nothing is spent
+    assert "Nothing is ticked" in capsys.readouterr().err and len(program.ai.asked) == asked
+    rows[1][0] = True
+    assert finds(group("Bomb disposal", groups=[1])) == 0
+    assert "1. Bomb disposal officers: c" in [p for s, p in program.ai.asked if s == "plan topics"][0]
+    assert tab(program.finder["Defence"], "Winner") == [("Arun Desai",)]
 
 
 # --- the log ------------------------------------------------------------------------------------

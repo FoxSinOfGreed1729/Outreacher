@@ -4,8 +4,9 @@ The two Google Sheets, both separate from the "Guest outreach pilot" one.
 Guest finder (``TopicSheet``)
     About the show   what the show covers and what the host likes. The AI reads this
                      before it suggests anything, so better notes give better results.
-    Search brief     for each niche: which groups to look for, and the rules every person has
-                     to meet. You write it; the program only reads it.
+    Niche map        the kinds of people in each niche. The ones you tick are searched.
+    Search brief     for each niche: the rules every person has to meet, and any extra groups
+                     to look for. A new niche starts with the rules of the one before.
     One per niche    for example Defence. Each row is a topic with its winner, the best
                      proven person found for it, and a second winner if there was one.
     Search record    everyone the topic runs checked, proven or not, run by run, to help improve
@@ -30,6 +31,7 @@ import re
 from googleapiclient.discovery import build
 
 SHOW_TAB = "About the show"
+MAP_TAB = "Niche map"
 BRIEF_TAB = "Search brief"
 RECORD_TAB = "Search record"
 LOG_TAB = "Run log"
@@ -68,6 +70,20 @@ SHORTLIST_FIELDS = {
     "Check first": "check_first",
     "Proof": "proof",
     "Your notes": "notes",
+}
+MAP_FIELDS = {
+    "Pick": "picked",
+    "Niche": "niche",
+    "Kind of person": "kind",
+    "Who they are": "covers",
+    "Stories they could tell": "why",
+    "Examples, not checked yet": "examples",
+    "Your notes": "notes",
+}
+FIRST_RULES = {  # for the first niche; after that, your own rules are carried over
+    "must": "Did the thing themselves, not just managed or commented on it\n"
+            "Is free to speak in public\nHas spoken in public before, such as in an interview or talk",
+    "never": "Politicians\nPeople known only for a title\nAnyone in a current controversy",
 }
 BRIEF_FIELDS = {  # one row for each niche; in the other cells, one item per line
     "Niche": "niche",
@@ -116,6 +132,7 @@ SHOW_ROWS = [
 ]
 TOPIC_WIDTHS = [50, 190, 240, 150, 260, 360, 260, 420, 280, 200]  # column widths in pixels
 SHORTLIST_WIDTHS = [50, 170, 280, 360, 340, 340, 300, 280, 420, 200]
+MAP_WIDTHS = [50, 100, 190, 300, 300, 420, 220]
 BRIEF_WIDTHS = [120, 360, 360, 360]
 RECORD_WIDTHS = [130, 100, 180, 150, 120, 300, 340, 360, 260, 200]
 LOG_WIDTHS = [130, 70, 150, 340, 260, 560, 90]
@@ -161,8 +178,12 @@ class _Book:
 
     def _tabs_starting(self, *headers: str) -> list[str]:
         """The tabs whose first columns have these headers, in the order they appear."""
-        return [name for name in self._tab_names()
-                if (self._read(name, "A1:B1") or [[]])[0] == list(headers)]
+        names = self._tab_names()
+        # One request for all tabs, because Google limits how many can be sent in a minute.
+        found = _run(self.api.values().batchGet(
+            spreadsheetId=self.sheet_id, ranges=[f"{_quoted(name)}!A1:B1" for name in names]))
+        return [name for name, cells in zip(names, found["valueRanges"])
+                if (cells.get("values") or [[]])[0] == list(headers)]
 
     def _tab_names(self) -> list[str]:
         """Every tab in the Sheet, in order."""
@@ -196,14 +217,14 @@ class _Book:
         return [row for _, row in self._rows(tab, fields)]
 
     def _rows(self, tab: str, fields: dict[str, str]) -> list[tuple[int, dict]]:
-        """(row number in the tab, row) for each row that names a topic, person or niche."""
+        """(row number in the tab, row) for each row that names a topic, person, niche or kind."""
         headers = list(fields)
         rows = self._read(tab)
         if not rows or rows[0][:len(headers)] != headers:
             raise SheetError(f"The column headers in the {tab} tab are not the ones the program "
                              f"expects. They should be, in this order: {', '.join(headers)}")
         main = ("topic" if fields in (TOPIC_FIELDS, OLD_TOPIC_FIELDS)
-                else "niche" if fields is BRIEF_FIELDS else "person")
+                else "niche" if fields is BRIEF_FIELDS else "kind" if fields is MAP_FIELDS else "person")
         result = []
         for number, row in enumerate(rows[1:], start=2):
             cells = row + [""] * (len(headers) - len(row))
@@ -288,12 +309,44 @@ class TopicSheet(_Book):
     def _brief_rows(self) -> list[dict]:
         return self._table(BRIEF_TAB, BRIEF_FIELDS) if BRIEF_TAB in self._tab_names() else []
 
-    def brief(self, niche: str) -> dict[str, list[str]]:
-        """What to look for in a niche: its groups, and the rules under must and never."""
+    def brief(self, niche: str) -> dict:
+        """
+        What to look for in a niche: "groups", and the rules under "must" and "never".
+
+        The groups are the kinds you ticked in the Niche map, then any written in the Search brief.
+        "details" says more about a ticked kind: who it covers, and your note.
+        """
         row = next((r for r in self._brief_rows() if r["niche"].lower() == niche.lower()), {})
         lines = {name: [line.strip(" -•\t") for line in row.get(name, "").splitlines()]
                  for name in ("groups", "must", "never")}
-        return {name: [line for line in found if line] for name, found in lines.items()}
+        brief = {name: [line for line in found if line] for name, found in lines.items()}
+        ticked = [k for k in self.kinds(niche) if k["picked"]]
+        brief["groups"] = list(dict.fromkeys([k["kind"] for k in ticked] + brief["groups"]))
+        brief["details"] = {k["kind"]: " ".join(filter(None, [
+            k["covers"], k["notes"] and f"The team's note: {k['notes']}"])) for k in ticked}
+        return brief
+
+    def kinds(self, niche: str) -> list[dict]:
+        """The kinds of people on a niche's map, including rows you added."""
+        rows = self._table(MAP_TAB, MAP_FIELDS) if MAP_TAB in self._tab_names() else []
+        above = ""
+        for row in rows:  # a row you add without a niche belongs to the one above it
+            above = row["niche"] = row["niche"] or above
+        return [r for r in rows if r["niche"].lower() == niche.lower()]
+
+    def add_kinds(self, niche: str, kinds: list[dict]) -> None:
+        """Add kinds to the map, unticked."""
+        self._add_rows(MAP_TAB, MAP_FIELDS, MAP_WIDTHS, [{**k, "niche": niche} for k in kinds])
+
+    def add_rules(self, niche: str) -> bool:
+        """Give a new niche its row in the Search brief, with the last niche's rules. True if added."""
+        rows = self._brief_rows()
+        if any(r["niche"].lower() == niche.lower() for r in rows):
+            return False
+        rules = rows[-1] if rows else FIRST_RULES
+        self._add_rows(BRIEF_TAB, BRIEF_FIELDS, BRIEF_WIDTHS, [
+            {"niche": niche, "must": rules["must"], "never": rules["never"]}])
+        return True
 
     def failed(self, niche: str) -> list[str]:
         """The people in this niche who were checked and not proven."""
@@ -305,7 +358,7 @@ class TopicSheet(_Book):
         wanted = " ".join(niche.split())
         for name in self._tab_names():
             if name.lower() == wanted.lower():
-                if name in (SHOW_TAB, BRIEF_TAB, RECORD_TAB, LOG_TAB):
+                if name in (SHOW_TAB, MAP_TAB, BRIEF_TAB, RECORD_TAB, LOG_TAB):
                     raise SheetError(f"{name} is not a niche.")
                 return name
         if not wanted or len(wanted) > 50 or re.search(r"[\[\]*?/\\:]", wanted):

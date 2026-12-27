@@ -110,7 +110,7 @@ def topic_key(name: str) -> str:
 
 
 def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
-                brief: dict[str, list[str]]) -> list[dict]:
+                brief: dict) -> list[dict]:
     """
     Search the web for a niche, following its Search brief.
 
@@ -133,7 +133,7 @@ def find_topics(work: Researcher, niche: str, count: int, existing: list[dict],
         urls = _pick(work, prompt, found)
         opened.update(urls)
         before = len(people)
-        for person in _read(work, niche, brief, urls):
+        for person in read_people(work, niche, brief, urls):
             people.setdefault(person_key(person["name"]), person)
         work.say(f"  {len(searches)} searches, looked at {len(urls)} page(s), "
                  f"found {len(people) - before} new people")
@@ -198,7 +198,7 @@ def _pick(work: Researcher, prompt: str, results: list) -> list[str]:
     return work.picked("for topics", results, numbered(answer["numbers"], results)[:PAGES])
 
 
-def _read(work: Researcher, niche: str, brief: dict, urls: list[str]) -> list[dict]:
+def read_people(work: Researcher, niche: str, brief: dict, urls: list[str]) -> list[dict]:
     """Open pages and list the people in them. Names and sentences not on the page are dropped."""
     def read(url: str) -> list[dict]:
         page = work.reader.open(url)
@@ -247,15 +247,17 @@ def _ask(work: Researcher, step: str, system: str, prompt: str, effort: str = "m
     return work.ai.ask(step, system, prompt, SCHEMAS[step], effort)
 
 
-def _brief_text(brief: dict[str, list[str]]) -> str:
+def _brief_text(brief: dict) -> str:
     """The groups to look for, numbered, and the rules, kept apart so neither is mistaken for the other."""
-    groups = "\n".join(f"{n}. {g}" for n, g in enumerate(brief["groups"], 1))
+    details = brief.get("details", {})
+    groups = "\n".join(f"{n}. {g}" + (f": {details[g]}" if details.get(g) else "")
+                       for n, g in enumerate(brief.get("groups", []), 1))
     return "\n\n".join(filter(None, [f"Groups the team is looking for:\n{groups}" if groups else "",
                                      rules_text(brief)]))
 
 
 def build_prompt(niche: str, show: dict[str, str], existing: list[dict],
-                 brief: dict[str, list[str]]) -> str:
+                 brief: dict) -> str:
     """Describe the niche, its Search brief, the show, and the topics already in the Sheet."""
     parts = [f"Niche: {niche}"] + ([_brief_text(brief)] if any(brief.values()) else [])
     if show:
