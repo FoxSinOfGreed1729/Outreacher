@@ -21,23 +21,30 @@ guests connect "<link to the Guest finder Sheet>"
 ```
 
 No Sheet yet? Run `guests new-sheet` instead, then fill in its **About the show** tab, which the AI
-reads before every search. If Google says the sign-in has expired, run `outreach login`.
+reads before every search, and the **Search brief** tab. If Google says the sign-in has expired, run `outreach login`.
 
 ## Use it
 
 1. **Test it first.** `guests check` tries the Sheet, Claude, the web search and opening pages, for a
    rupee or two.
-2. **Get the topics.**
+2. **Write the brief.** In the **Search brief** tab, add one row for each niche, with one item per line
+   in each cell:
+   - **Groups to find:** who to look for. Every topic stays inside these groups.
+   - **Must be true of everyone:** for example "Has spoken in public before".
+   - **Never include:** for example "Politicians".
+
+   Being alive, not in government service, and having a specific story are always required, so they
+   don't need a line. A niche without a row is searched widely.
+3. **Get the topics.**
    ```bash
    guests topics "defence"
-   guests topics "sports" --notes "people behind the athletes, not the stars"
    ```
    The niche gets its own tab. Each row is a topic with its winner, the winner's story, the proof and
-   a second winner if more than one person was proven. Put what you want in `--notes`. Related wishes may share a topic, and the end of
-   the run says who was found for each wish, and which had no strong winner.
-3. **Tick** Pick on the rows you like. A few words in **Your notes** on why help too. You can also
+   a second winner if more than one person was proven. The end of the run says who was found for each
+   group, and which had no strong winner.
+4. **Tick** Pick on the rows you like. A few words in **Your notes** on why help too. You can also
    type a topic of your own on the next empty row and tick it.
-4. **Go deeper.** `guests deeper` creates a second Sheet, **Guest shortlist**, the first time. It has
+5. **Go deeper.** `guests deeper` creates a second Sheet, **Guest shortlist**, the first time. It has
    one tab per topic, with the winner first. It starts from the winner and the second winner without
    finding or proving them again, and searches only for who is still missing. To leave out a second
    winner, delete their name from the cell. Everyone there has other angles, past interviews and
@@ -47,8 +54,9 @@ reads before every search. If Google says the sign-in has expired, run `outreach
 
 - **More topics:** run `guests topics` again. It adds up to 6 new ones to the same tab.
 - **Start a niche again:** rename its tab, for example to "Defence old", and run it again. Topics in
-  other tabs don't count as repeats. People in **Not proven yet** are not checked again unless you
-  delete their row.
+  other tabs don't count as repeats, and everyone can be considered again.
+- **Improve the search:** the **Search record** tab lists everyone each topics run checked, with the
+  result, the reason, the pages read and the search that found them. New runs go below older ones.
 
 | Option | For | Meaning |
 | --- | --- | --- |
@@ -61,14 +69,14 @@ reads before every search. If Google says the sign-in has expired, run `outreach
 ## How it finds topics
 
 Topics come from the web, not from the AI's memory. The program searches the niche about 12 ways,
-with a search for each thing in `--notes`. It opens up to 20 pages, lists the real people they tell
+sharing the searches between your groups. It opens up to 20 pages, lists the real people they tell
 about, and groups those people into topics. Then it searches again for topics that are still thin.
 Plain code confirms that each person is really on the page. A topic needs at least two real people,
-unless you asked for it in `--notes`.
+unless it is the only one for a group in your brief.
 
 For each topic it then checks the three most promising people, and picks the winner from those who are
 proven. It searches for more people if it has fewer than three names, or if nobody is proven. A topic that still has no
-winner is left out, unless you asked for it. Then it stays, marked as having no winner yet.
+winner is left out.
 
 ## How someone gets on the list
 
@@ -80,7 +88,12 @@ confirms that sentence is really on the page. To be proven, a person needs:
 - a specific story, with every number and statement backed by those sentences,
 - to be alive, out of uniform or full-time government service, and a fit for the topic and the show.
 
-Everyone else goes to **Not proven yet** with the reason. Smaller gaps are shown under **Check
+They must also break none of the rules in your brief. A rule counts as broken only if a sentence on a
+page shows it. A "must" rule that no page confirms is listed under **Check first**, and counts against
+the person when the winner is chosen.
+
+Everyone else is kept with the reason, in **Search record** or, for the deeper search, **Not proven
+yet**. Smaller gaps are shown under **Check
 first**, such as an allegation, a story that rests on one site, no recent page, or unknown years of
 service. The **Proof** column has the sentences and links, so you can check any row yourself.
 
