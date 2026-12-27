@@ -543,7 +543,18 @@ def test_people_seen_while_finding_topics_are_considered_for_the_winner():
     known = [Candidate("Arun Desai", "officer", "bomb", ["https://paper-one.example/desai"])]
     proven, failed = researcher(ai).find_best(TOPIC, 1, 2, 1, set(), known=known)
     assert [p.name for p in proven] == ["Arun Desai"] and failed == []
-    assert "plan" not in [step for step, _ in ai.asked]  # enough names, so no search for more
+    # The topic still gets its own searches, which are told who was already found.
+    assert "Names already found" in next(p for step, p in ai.asked if step == "plan")
+
+
+def test_more_kinds_than_topics_stops_before_anything_is_spent(program, finds, capsys):
+    kinds = "One\nTwo\nThree\nFour\nFive"
+    assert finds(group("Any", groups=[1]), brief=[kinds, ""]) == 1
+    said = capsys.readouterr().err
+    assert "5 kinds" in said and "- Five" in said and 'guests topics "defence" --count 5' in said
+    assert not program.ai.asked and "Defence" not in program.finder
+    program.ai.answers["match groups"] = {"matches": []}
+    assert finds(group("Any", groups=[1]), brief=[kinds, ""], options=["--count", "5"]) == 0
 
 
 def test_the_deeper_search_starts_from_everyone_already_proven(program, capsys):

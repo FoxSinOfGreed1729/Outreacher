@@ -213,8 +213,7 @@ class Researcher:
         check   how many people to check in each round, so there is a choice
         skip    normalised names that are already in the Sheet
         liked   short descriptions of people the team ticked, to find more like them
-        known   people already seen on pages about this topic. If there are enough to check, the
-                first round uses them and searches for nobody new.
+        known   people already seen on pages about this topic. They compete with the new ones found.
         """
         checked = list(self._find_people(topic, want, rounds, check, skip, liked, known))
         proven = [p for p in checked if not p.failed]
@@ -246,18 +245,17 @@ class Researcher:
             already = [c.name for c in known if person_key(c.name) in skip]
             if already and number == 1:
                 self.log.add("left out", topic["topic"], "already in the Sheet or checked", already)
-            if number > 1 or len(candidates) < check:
-                self.say(f"  Round {number}: searching")
-                searches = self._plan(topic, searched, checked, liked)
-                searched += searches
-                found = self.search_all(searches)
-                if not found and not candidates and number == 1:
-                    raise AIError("none of the searches returned anything")
-                urls = self._pick_pages(topic, [r for r in found if r.url not in opened])
-                opened.update(urls)
-                candidates = [c for c in _merged([*candidates, *self._read_pages(topic, urls)])
-                              if person_key(c.name) not in seen]
-                self.say(f"  Looked at {len(urls)} page(s)")
+            self.say(f"  Round {number}: searching")
+            searches = self._plan(topic, searched, checked, liked, candidates)
+            searched += searches
+            found = self.search_all(searches)
+            if not found and not candidates and number == 1:
+                raise AIError("none of the searches returned anything")
+            urls = self._pick_pages(topic, [r for r in found if r.url not in opened])
+            opened.update(urls)
+            candidates = [c for c in _merged([*candidates, *self._read_pages(topic, urls)])
+                          if person_key(c.name) not in seen]
+            self.say(f"  Looked at {len(urls)} page(s)")
             self.say(f"  Choosing from {len(candidates)} name(s)")
             chosen = self._choose(topic, candidates, check, liked)
             for person in self.each(lambda c: self.check(c, topic), chosen):
@@ -270,7 +268,8 @@ class Researcher:
             if proven >= want:
                 return
 
-    def _plan(self, topic: dict, searched: list[str], people: list[Person], liked) -> list[str]:
+    def _plan(self, topic: dict, searched: list[str], people: list[Person], liked,
+              waiting: list[Candidate]) -> list[str]:
         """Write the next searches, building on what earlier ones found."""
         parts = [self._brief(topic, liked)]
         if searched:
@@ -278,6 +277,9 @@ class Researcher:
         if people:
             parts.append("People already checked:\n- " + "\n- ".join(
                 f"{p.name}: {p.failed or p.who}" for p in people))
+        if waiting:
+            parts.append("Names already found, so look for others as strong or stronger:\n- " + "\n- ".join(
+                f"{c.name}, {c.role}" for c in waiting))
         parts.append("Write 5 searches.")
         answer = self._ask("plan", PLAN, "\n\n".join(parts))
         done = {s.lower() for s in searched}
