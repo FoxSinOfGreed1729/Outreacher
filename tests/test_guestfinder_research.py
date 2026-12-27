@@ -87,10 +87,10 @@ class FakeAI:
                             dict(name="Made Up", role="hero", story="x", quote="Not on the page at all.")]},
                         "choose people": {"numbers": [1, 2, 9]},
                         "rank people": {"numbers": [2, 1]},
-                        "write row": dict(who="A retired Army bomb disposal officer.",
-                                          episode="He spent nine hours on a scooter bomb in 1993.",
+                        "write row": dict(who=["A retired Army bomb disposal officer."],
+                                          episode=["He spent nine hours on a scooter bomb in 1993."],
                                           real_story=True, in_topic=True, fits=True, reason=""),
-                        "verify row": {"statements": [dict(statement="All fine.", supported=True)]},
+                        "verify row": {"statements": [dict(sentence=1, statement="Fine.", supported=True, main=True)]},
                         "profile": dict(angles=[], interviews=[], contact=[], problems=[]),
                         **{k.replace("_", " "): v for k, v in answers.items()}}
 
@@ -172,17 +172,19 @@ def test_old_pages_and_problems_are_shown_under_check_first():
 
 
 def test_a_row_with_a_wrong_number_is_corrected_or_dropped():
-    good = dict(who="An officer.", episode="Nine hours on a bomb.", real_story=True, in_topic=True, fits=True, reason="")
-    bad = dict(good, episode="He removed 15 kg of explosive.")
+    good = dict(who=["An officer."], episode=["Nine hours on a bomb."], real_story=True,
+                in_topic=True, fits=True, reason="")
+    bad = dict(good, episode=["He removed 15 kg of explosive."])
     rows = [bad, good]
     ai = FakeAI(found=WEB, check_person=evidence, write_row=lambda _: rows.pop(0))
-    assert check(ai).episode == good["episode"]
+    assert check(ai).episode == good["episode"][0]
     assert "The number 15 is not in the quotes" in [p for step, p in ai.asked if step == "write row"][1]
     assert "15" in check(FakeAI(found=WEB, check_person=evidence, write_row=bad)).failed
 
 
 def test_a_plain_career_is_not_a_story():
-    row = dict(who="An officer.", episode="", real_story=False, in_topic=True, fits=True, reason="Only a job title.")
+    row = dict(who=["An officer."], episode=[""], real_story=False, in_topic=True,
+               fits=True, reason="Only a job title.")
     assert check(FakeAI(found=WEB, check_person=evidence, write_row=row)).failed == "Only a job title."
 
 
@@ -203,8 +205,25 @@ def test_rules_decide_and_need_proof():
     assert not any("talks" in c or "Politicians" in c for c in person.check_first)
 
 
+@pytest.mark.parametrize("sentence, main, failed", [(3, False, False), (3, True, True), (1, False, True)])
+def test_only_a_wrong_side_detail_can_be_cut(sentence, main, failed):
+    detail = "He is on the Drone Task Force."
+    row = dict(who=["A retired officer."], episode=["He defused a scooter bomb.", detail], real_story=True,
+               in_topic=True, fits=True, reason="")
+
+    def verify(prompt):
+        wrong = [dict(sentence=sentence, statement=detail, supported=False, main=main)]
+        return {"statements": wrong if detail in prompt else []}
+    person = check(FakeAI(found=WEB, check_person=evidence, verify_row=verify,
+                          write_row=lambda _: json.loads(json.dumps(row))))
+    assert bool(person.failed) == failed
+    if not failed:
+        assert person.episode == "He defused a scooter bomb."
+
+
 def test_a_founder_is_not_an_investor():
-    row = dict(who="A founder.", episode="", real_story=True, in_topic=False, fits=True, reason="Only a founder.")
+    row = dict(who=["A founder."], episode=[""], real_story=True, in_topic=False,
+               fits=True, reason="Only a founder.")
     ai = FakeAI(found=WEB, check_person=evidence, write_row=row)
     assert check(ai).failed == "not the kind of person in this topic: Only a founder."
     assert "What it covers: People who defused bombs" in [p for step, p in ai.asked if step == "write row"][0]

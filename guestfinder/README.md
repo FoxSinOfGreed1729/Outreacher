@@ -85,8 +85,10 @@ each promising person again. The AI must copy the sentence that proves each clai
 confirms that sentence is really on the page. To be proven, a person needs:
 
 - two separate sites that say who they are (a reprint of the same article doesn't count),
-- a specific story, with every number and statement backed by those sentences,
-- to be alive, out of uniform or full-time government service, and a fit for the topic and the show.
+- a specific story, with every number and statement backed by those sentences (a wrong side detail is
+  cut out; a wrong main fact fails the person),
+- to be the kind of person the topic covers,
+- to be alive, out of uniform or full-time government service, and a fit for the show.
 
 They must also break none of the rules in your brief. A rule counts as broken only if a sentence on a
 page shows it. A "must" rule that no page confirms is listed under **Check first**, and counts against

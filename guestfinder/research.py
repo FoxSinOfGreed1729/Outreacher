@@ -102,8 +102,8 @@ changed. A quote that is not on the page is thrown away by a later check.
 WRITE = """You write one row of a guest shortlist for a podcast team in India. Use only facts in the quotes.
 If a quote doesn't say it, leave it out. Plain, short English. No praise words.
 
-- who: one or two sentences on who the person is and what they do now.
-- episode: two or three sentences telling the story that would make people watch. Be concrete. Tell
+- who: one or two sentences on who the person is and what they do now, as a list.
+- episode: a list of two or three sentences telling the story that would make people watch. Be concrete. Tell
   only what happened. Never write about the episode itself, such as "the talk can cover".
 - real_story: true only if there is a specific event or achievement that could carry an hour. A job
   title, a long career or an award on its own is not a story.
@@ -114,9 +114,14 @@ If a quote doesn't say it, leave it out. Plain, short English. No praise words.
   of the team's rules.
 - reason: one short sentence explaining any answer that is false."""
 
-VERIFY = """You are a strict fact checker. Compare the text with the quotes. Go through every statement in the
-text: numbers, dates, places, roles, events. supported is false if the quotes do not clearly say it, or
-if it is exaggerated. Past and present matter: "was a member" does not support "is a member"."""
+VERIFY = """You are a strict fact checker. Compare the numbered sentences with the quotes. Go through every
+statement in them: numbers, dates, places, roles, events.
+
+- sentence: the number of the sentence it is in.
+- supported: false if the quotes do not clearly say it, or if it is exaggerated. Past and present
+  matter: "was a member" does not support "is a member".
+- main: true if the statement is about who the person is, or is part of the main story. False only for
+  a side detail that could be left out without changing either."""
 
 PROFILE = """You prepare a fuller profile of one podcast guest, using numbered extracts from web pages. Use only
 pages that are clearly about this person. Copy every quote exactly from the page with that number.
@@ -145,8 +150,10 @@ SCHEMAS = {
                            now=many(_PROOF), service=many(_PROOF), problems=many(_PROBLEM),
                            rules=many(record(rule=NUMBER, verdict={"type": "string", "enum": _VERDICTS},
                                              page=NUMBER, quote=TEXT))),
-    "write row": record(who=TEXT, episode=TEXT, real_story=YES_NO, in_topic=YES_NO, fits=YES_NO, reason=TEXT),
-    "verify row": record(statements=many(record(statement=TEXT, supported=YES_NO))),
+    "write row": record(who=many(TEXT), episode=many(TEXT), real_story=YES_NO, in_topic=YES_NO,
+                        fits=YES_NO, reason=TEXT),
+    "verify row": record(statements=many(record(sentence=NUMBER, statement=TEXT, supported=YES_NO,
+                                                   main=YES_NO))),
     "profile": record(angles=many(record(text=TEXT, page=NUMBER, quote=TEXT)),
                       interviews=many(record(page=NUMBER, what=TEXT)),
                       contact=many(record(how=TEXT, page=NUMBER, quote=TEXT)),
@@ -401,22 +408,41 @@ class Researcher:
         complaint = ""
         for _ in range(3):  # two chances to correct it
             row = self._ask("write row", WRITE, request + complaint)
-            if not (row["in_topic"] and row["fits"] and row["real_story"]):
+            if not (row["in_topic"] and row["fits"] and row["real_story"] and row["who"] and row["episode"]):
                 reason = row["reason"] or "no story strong enough for an episode"
                 person.failed = ("" if row["in_topic"] else "not the kind of person in this topic: ") + reason
                 return None
-            text = f"{row['who']} {row['episode']}"
-            checked = self._ask("verify row", VERIFY, f"Text:\n{text}\n\nAbout: {person.name}\n"
-                                f"Quotes:\n{facts}", effort="low")
-            wrong = [c["statement"] for c in checked["statements"] if not c["supported"]]
-            wrong += [f"The number {n} is not in the quotes."
-                      for n in sorted(_numbers(text) - _numbers(facts))]
+            wrong = self._unsupported(person.name, row, facts)
             if not wrong:
-                return row
+                return _joined(row)
             complaint = "\n\nYour last version had statements the quotes don't support. Remove them:\n- " \
-                        + "\n- ".join(wrong)
-        person.failed = f"the story could not be fully backed up: {wrong[0]}"
+                        + "\n- ".join(w["statement"] for w in wrong)
+        # A wrong side detail is cut out. A wrong main fact is never let through.
+        main = next((w for w in wrong if w["main"]), None)
+        if not main:
+            cut = {w["sentence"] for w in wrong}
+            count = len(row["who"])
+            row["who"] = [s for n, s in enumerate(row["who"], 1) if n not in cut]
+            row["episode"] = [s for n, s in enumerate(row["episode"], count + 1) if n not in cut]
+            # What is left is checked again, because it has to stand on its own.
+            if row["who"] and row["episode"]:
+                wrong = self._unsupported(person.name, row, facts)
+                if not wrong:
+                    return _joined(row)
+        person.failed = f"the story could not be fully backed up: {(main or wrong[0])['statement']}"
         return None
+
+    def _unsupported(self, name: str, row: dict, facts: str) -> list[dict]:
+        """The statements in a row that the quotes don't support."""
+        sentences = row["who"] + row["episode"]
+        listed = "\n".join(f"{n}. {sentence}" for n, sentence in enumerate(sentences, 1))
+        checked = self._ask("verify row", VERIFY, f"Text:\n{listed}\n\nAbout: {name}\nQuotes:\n{facts}",
+                            effort="low")
+        wrong = [c for c in checked["statements"] if not c["supported"]]
+        # Numbers are checked by plain code too, and always count as main facts.
+        return wrong + [{"sentence": n, "main": True, "statement": f"The number {number} is not in the quotes."}
+                        for n, sentence in enumerate(sentences, 1)
+                        for number in sorted(_numbers(sentence) - _numbers(facts))]
 
     def profile(self, person: Person) -> Person:
         """Add other angles, past interviews and ways to reach them to a proven person."""
@@ -586,6 +612,11 @@ def _unique_quotes(quotes: list[tuple[str, Page]]) -> list[tuple[str, Page]]:
 def _numbers(text: str) -> set[str]:
     """Every number written in digits, so 2,000 and 2000 are the same."""
     return {n.replace(",", "") for n in re.findall(r"\d[\d,]*", text)} - {""}
+
+
+def _joined(row: dict) -> dict:
+    """A checked row with its sentences put together."""
+    return {**row, "who": " ".join(row["who"]), "episode": " ".join(row["episode"])}
 
 
 def _served(who: str) -> bool:
