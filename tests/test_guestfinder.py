@@ -1,4 +1,4 @@
-"""Offline tests for the guest finder: a stand-in Sheet and a stand-in Claude."""
+"""Offline tests for the guest finder Sheet and topics: a stand-in Sheet and a stand-in Claude."""
 
 from __future__ import annotations
 
@@ -9,9 +9,11 @@ from types import SimpleNamespace as NS
 import pytest
 
 from guestfinder import cli
-from guestfinder.sheet import (SHOW_TAB, TOPIC_HEADERS, SheetError, TopicSheet, sheet_id_from)
-from guestfinder.topics import TopicError, build_prompt, suggest_topics
+from guestfinder.ai import AI, AIError
+from guestfinder.sheet import SHOW_TAB, TOPIC_FIELDS, SheetError, TopicSheet, sheet_id_from, topic_tab
+from guestfinder.topics import build_prompt, suggest_topics
 
+TOPIC_HEADERS = list(TOPIC_FIELDS)
 SHEET_ID = "abcdefghijklmnopqrstuvwxyz"
 
 
@@ -25,29 +27,30 @@ class FakeSheets:
 
     def create(self, body):
         self.tabs = {s["properties"]["title"]: [] for s in body["sheets"]}
-        return NS(execute=lambda: {"spreadsheetId": SHEET_ID,
+        return NS(execute=lambda **_: {"spreadsheetId": SHEET_ID,
                                    "sheets": [{"properties": {"sheetId": 0}}]})
 
     def get(self, spreadsheetId, fields):
-        return NS(execute=lambda: {"sheets": [{"properties": {"title": t}} for t in self.tabs]})
+        return NS(execute=lambda **_: {"sheets": [{"properties": {"title": t}} for t in self.tabs]})
 
     def batchUpdate(self, spreadsheetId, body):
         replies = []
         for request in body["requests"]:
             if "addSheet" in request:
+                assert request["addSheet"]["properties"]["title"] not in self.tabs
                 self.tabs[request["addSheet"]["properties"]["title"]] = []
                 replies.append({"addSheet": {"properties": {"sheetId": len(self.tabs)}}})
-        return NS(execute=lambda: {"replies": replies})
+        return NS(execute=lambda **_: {"replies": replies})
 
     def values(self):
         return NS(get=self._get, update=self._update)
 
     def _get(self, spreadsheetId, range):
-        tab, cell = re.fullmatch(r"'(.+)'(!A1)?", range).groups()
+        tab, cell = re.fullmatch(r"'(.+)'(!A1:B1)?", range).groups()
         rows = [[str(c).upper() if isinstance(c, bool) else c for c in row]
                 for row in self.tabs[tab.replace("''", "'")]]
-        rows = [rows[0][:1]] if cell and rows else rows
-        return NS(execute=lambda: {"values": rows} if rows else {})
+        rows = [rows[0][:2]] if cell and rows else rows
+        return NS(execute=lambda **_: {"values": rows} if rows else {})
 
     def _update(self, spreadsheetId, range, valueInputOption, body):
         assert valueInputOption == "RAW"
@@ -56,7 +59,7 @@ class FakeSheets:
         while len(rows) < first + len(new):
             rows.append([])
         rows[first:first + len(new)] = new
-        return NS(execute=dict)
+        return NS(execute=lambda **_: {})
 
 
 def listed(name, picked=False, notes="", niche="Corporate"):
@@ -73,8 +76,9 @@ def fake_claude(names, stop_reason="end_turn", calls=None):
         if calls is not None:
             calls.append(kwargs)
         text = json.dumps({"topics": [topic(n) for n in names]})
-        return NS(stop_reason=stop_reason, content=[NS(type="thinking"), NS(type="text", text=text)])
-    return NS(messages=NS(create=create))
+        return NS(stop_reason=stop_reason, content=[NS(type="thinking"), NS(type="text", text=text)],
+                  usage=NS(input_tokens=1000, output_tokens=100))
+    return AI("key", "claude-haiku-5-5", 0.1, 0.5, 100, client=NS(messages=NS(create=create)))
 
 
 def test_new_topics_go_below_existing_rows_and_leave_them_alone():
@@ -121,7 +125,7 @@ def test_niches_that_cannot_be_a_tab(niche):
 def test_repeats_are_dropped():
     existing = [listed("Waste-to-Wealth", picked=True)]
     client = fake_claude(["waste to wealth", "Robotics", "robotics", "Biotech"])
-    got = suggest_topics(client, "m", "corporate", 12, {}, existing)
+    got = suggest_topics(client, "corporate", 12, {}, existing)
     assert [t["topic"] for t in got] == ["Robotics", "Biotech"]
 
 
@@ -140,8 +144,12 @@ def test_prompt_carries_the_show_notes_ticks_and_reasons():
 
 @pytest.mark.parametrize("reason", ["refusal", "max_tokens", "schema_enforcement_failed"])
 def test_unfinished_answers_are_not_used(reason):
-    with pytest.raises(TopicError):
-        suggest_topics(fake_claude(["A"], reason), "m", "n", 5, {}, [])
+    with pytest.raises(AIError):
+        suggest_topics(fake_claude(["A"], reason), "n", 5, {}, [])
+
+
+def test_topic_names_become_safe_tab_names():
+    assert topic_tab("Space: rockets/satellites [India]") == "Space rockets satellites India"
 
 
 def test_sheet_links():
@@ -157,9 +165,8 @@ def test_whole_flow_from_the_command_line(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setattr(cli, "get_credentials", lambda settings: None)
     monkeypatch.setattr(cli, "TopicSheet", lambda creds, sid="": TopicSheet(creds, sid, api=fake))
-    monkeypatch.setattr(cli.anthropic, "Anthropic",
-                        lambda **kw: fake_claude(["Submarines"] if calls else ["Robotics", "Biotech"],
-                                                 calls=calls))
+    monkeypatch.setattr(cli, "AI", lambda *a: fake_claude(
+        ["Submarines"] if calls else ["Robotics", "Biotech"], calls=calls))
 
     assert cli.main(["topics", "corporate"]) == 1  # no Sheet connected yet
     assert cli.main(["connect", SHEET_ID]) == 0
