@@ -4,10 +4,10 @@ A program for finding podcast guests, built one phase at a time. It is separate 
 has its own folder, its own command (`guests`) and its own Google Sheets. It only finds people.
 Contacting them is done by hand.
 
-| Phase | Command | What you get |
+| Step | Command | What you get |
 | --- | --- | --- |
-| 1. Report | `guests report "defence"` | Topics in a niche, with a few proven people in each |
-| 2. Deeper search | `guests deeper` | On what you ticked: more people, and a fuller profile of each |
+| 1. Topics | `guests topics "defence"` | 6 topics, each with one winner: a proven guest with a story |
+| 2. Deeper search | `guests deeper` | For each topic you tick: a full profile of the winner, and 2 more people |
 
 ## Set up (once)
 
@@ -27,30 +27,48 @@ reads before every search. If Google says the sign-in has expired, run `outreach
 
 1. **Test it first.** `guests check` tries the Sheet, Claude, the web search and opening pages, for a
    rupee or two.
-2. **Get the report.**
+2. **Get the topics.**
    ```bash
-   guests report "defence"
-   guests report "sports" --notes "people behind the athletes, not the stars"
-   guests report "defence" --only "bomb disposal"
+   guests topics "defence"
+   guests topics "sports" --notes "people behind the athletes, not the stars"
    ```
-   A new niche gets its own tab of topics. An existing one keeps its topics, and `--notes` adds more.
-   Each person goes in the **Defence people** tab as soon as they are proven. Topics already searched
-   are skipped, so if a run stops, the same command goes on from there.
-3. **Tick** Pick on the topics and people you like, in the niche tab and its people tab. A few words
-   in **Your notes** on why help too.
+   The niche gets its own tab. Each row is a topic with its winner, the winner's story, the proof and
+   a second winner if more than one person was proven. Put what you want in `--notes`. Related wishes may share a topic, and the end of
+   the run says who was found for each wish, and which had no strong winner.
+3. **Tick** Pick on the rows you like. A few words in **Your notes** on why help too. You can also
+   type a topic of your own on the next empty row and tick it.
 4. **Go deeper.** `guests deeper` creates a second Sheet, **Guest shortlist**, the first time. It has
-   one tab per topic. A ticked topic gets up to 8 more people like the ones you ticked. A ticked
-   person gets a fuller profile. Everyone there has other angles, past interviews and videos, and
-   official ways to reach them.
+   one tab per topic, with the winner first. It starts from the winner and the second winner without
+   finding or proving them again, and searches only for who is still missing. To leave out a second
+   winner, delete their name from the cell. Everyone there has other angles, past interviews and
+   videos, and official ways to reach them.
 
-`guests topics "defence"` only suggests topics, without looking for people. `guests picked` lists
-your ticks. The program never changes a row that is already there.
+`guests picked` lists your ticks. The program never changes a row that is already there.
+
+- **More topics:** run `guests topics` again. It adds up to 6 new ones to the same tab.
+- **Start a niche again:** rename its tab, for example to "Defence old", and run it again. Topics in
+  other tabs don't count as repeats. People in **Not proven yet** are not checked again unless you
+  delete their row.
 
 | Option | For | Meaning |
 | --- | --- | --- |
-| `--people 6` | report, deeper | Proven people wanted per topic (4 for report, 8 for deeper) |
-| `--limit 300` | report, deeper | Stop when this run has cost about this many rupees (500) |
-| `--again` | report, deeper | Search topics that were already done, for more people |
+| `--count 5` | topics | How many topics to add (6) |
+| `--check 5` | topics | How many people to check per topic before choosing (3). More gives a better choice, and costs more |
+| `--people 3` | deeper | How many more people per topic, besides the winner (2) |
+| `--limit 300` | topics, deeper | Stop when this run has cost about this many rupees (500) |
+| `--again` | deeper | Search topics that were already done, for more people |
+
+## How it finds topics
+
+Topics come from the web, not from the AI's memory. The program searches the niche about 12 ways,
+with a search for each thing in `--notes`. It opens up to 20 pages, lists the real people they tell
+about, and groups those people into topics. Then it searches again for topics that are still thin.
+Plain code confirms that each person is really on the page. A topic needs at least two real people,
+unless you asked for it in `--notes`.
+
+For each topic it then checks the three most promising people, and picks the winner from those who are
+proven. It searches for more people if it has fewer than three names, or if nobody is proven. A topic that still has no
+winner is left out, unless you asked for it. Then it stays, marked as having no winner yet.
 
 ## How someone gets on the list
 
@@ -77,5 +95,6 @@ opened.
 
 ## Cost
 
-Each run prints its cost as it goes. A search costs about ₹1 and reading a page a few paise. These
-runs are not counted in `outreach status`. Prices are in `outreach/config.py`.
+Each run prints its cost and the steps that cost most. Web searches are the main cost, at about ₹1
+each. Reading is cheap: a page costs a few paise. These runs are not counted in `outreach status`.
+Prices are in `outreach/config.py`.

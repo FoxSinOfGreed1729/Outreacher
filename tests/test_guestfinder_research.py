@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from datetime import date
 from types import SimpleNamespace as NS
 
@@ -16,9 +17,10 @@ import requests
 from guestfinder import cli
 from guestfinder.ai import AI, AIError, Result, StopRun
 from guestfinder.pages import Page, Reader, may_open, read_html, same_article
-from guestfinder.research import Candidate, Researcher
-from guestfinder.sheet import SHOW_TAB, ShortlistSheet, TopicSheet
-from tests.test_guestfinder import SHEET_ID, FakeSheets
+from guestfinder.research import Candidate, Person, Researcher
+from guestfinder.sheet import OLD_TOPIC_FIELDS, ShortlistSheet, TopicSheet
+from guestfinder.topics import find_topics
+from tests.test_guestfinder import SHEET_ID, FakeSheets, listed
 
 TODAY = date(2026, 12, 27)
 TOPIC = {"topic": "Bomb disposal experts", "covers": "People who defused bombs", "niche": "Defence"}
@@ -77,13 +79,14 @@ class FakeAI:
 
     def __init__(self, found=(), **answers):
         self.found, self.rupees, self.searches = [Result(u, "News") for u in found], 1.0, 0
-        self.asked, self.queries = [], []
+        self.asked, self.queries, self.spent = [], [], Counter({"web searches": 0.5})
         self.answers = {"plan": {"searches": ["bomb disposal officers"]},
                         "read page": lambda prompt: {"people": [
                             dict(name="Arun Desai", role="bomb disposal officer", story="scooter bomb",
                                  quote=STORY_1),
                             dict(name="Made Up", role="hero", story="x", quote="Not on the page at all.")]},
                         "choose people": {"numbers": [1, 2, 9]},
+                        "rank people": {"numbers": [2, 1]},
                         "write row": dict(who="A retired Army bomb disposal officer.",
                                           episode="He spent nine hours on a scooter bomb in 1993.",
                                           real_story=True, fits=True, reason=""),
@@ -186,14 +189,14 @@ def test_a_plain_career_is_not_a_story():
 # --- finding people ---------------------------------------------------------------------------
 def test_people_invented_by_the_ai_never_get_checked():
     ai = FakeAI(found=WEB, check_person=evidence)
-    people = list(researcher(ai).find_people(TOPIC, want=3, rounds=2, skip=set()))
-    assert [p.name for p in people] == ["Arun Desai"]
+    proven, failed = researcher(ai).find_best(TOPIC, want=3, rounds=2, check=3, skip=set())
+    assert [p.name for p in proven] == ["Arun Desai"] and failed == []
     assert "Made Up" not in str([p for step, p in ai.asked if step == "choose people"])
 
 
 def test_people_already_in_the_sheet_are_skipped():
     ai = FakeAI(found=WEB, check_person=evidence)
-    assert list(researcher(ai).find_people(TOPIC, want=3, rounds=1, skip={"arundesai"})) == []
+    assert researcher(ai).find_best(TOPIC, want=3, rounds=1, check=3, skip={"arundesai"}) == ([], [])
 
 
 def test_profile_keeps_only_what_is_printed_on_a_page():
@@ -219,6 +222,67 @@ def test_profile_keeps_only_what_is_printed_on_a_page():
                                  "https://www.youtube.com/watch?v=1"]
     assert person.contact[0] == f"office@desai.example: {site}" and len(person.contact) == 2
     assert not any("youtube" in u or "linkedin" in u for u in work.reader._get.asked)
+
+
+# --- finding topics ---------------------------------------------------------------------------
+ANITA = "Anita Rao left ISRO after 14 years to build rocket engines in a Bengaluru garage."
+
+
+def group(name, people=(1, 2), requests=()):
+    return dict(topic=name, covers="c", people=list(people), requests=list(requests))
+
+
+def topic_ai(*groups, more=(), asked_for=()):
+    """Claude, for topic finding. Reads one real person from each page, and invents another."""
+    def read(prompt):
+        real = [("Arun Desai", STORY_1), ("Anita Rao", ANITA)]
+        return {"people": [dict(name=n, kind="k", story="s", quote=q) for n, q in real if q in prompt]
+                + [dict(name="Made Up", kind="k", story="s", quote="Nobody wrote this sentence.")]}
+    asks = [list(more), []]
+    return FakeAI(plan_topics={"asked_for": list(asked_for), "searches": ["ISRO founders", "bomb disposal officers"]},
+                  read_topic_page=read, group_topics=lambda _: {
+                      "topics": list(groups), "more_searches": asks.pop(0) if asks else []})
+
+
+TOPIC_WEB = {**WEB, "https://space.example/rao": article(ANITA)}
+
+
+def topics_from(ai, existing=(), web=TOPIC_WEB, notes=""):
+    ai.found = ai.found or [Result(u, "News") for u in web]
+    return find_topics(researcher(ai, web), "Defence", 12, list(existing), notes)
+
+
+def test_topics_come_from_people_on_real_pages():
+    ai = topic_ai(group("Scientists turned founders", [2, 1, 99]), group("One person only", [1]),
+                  group("Empty", []), group("PhD scholars", [], [1, 7]), group("waste to wealth"),
+                  group("Scientists Turned Founders"), asked_for=["PhD scholars"])
+    got, requests = topics_from(ai, [listed("Waste-to-Wealth", niche="Defence")], notes="PhD scholars")
+    assert requests == ["PhD scholars"]
+    assert [t["topic"] for t in got] == ["PhD scholars", "Scientists turned founders"]
+    assert [(c.name, c.urls) for c in got[1]["known"]] == [
+        ("Anita Rao", ["https://space.example/rao"]), ("Arun Desai", ["https://paper-one.example/desai"])]
+    prompt = [p for step, p in ai.asked if step == "group topics"][0]
+    assert "Requests:\n1. PhD scholars" in prompt and "Made Up" not in prompt
+
+
+def test_thin_topics_are_searched_once_more():
+    ai = topic_ai(group("A topic"), more=["PhD scholars defence research"])
+    late = [Result("https://late.example/x", "News")]
+    first = [Result(u, "News") for u in WEB]
+    ai.search = lambda q: ai.queries.append(q) or (late if "PhD" in q else first)
+    topics_from(ai, web={**WEB, "https://late.example/x": article(ANITA)})
+    assert ai.queries == ["ISRO founders", "bomb disposal officers", "PhD scholars defence research"]
+    prompts = [p for step, p in ai.asked if step == "group topics"]
+    assert "Anita Rao" not in prompts[0] and "Anita Rao" in prompts[1]
+
+
+def test_empty_topics_are_kept_only_when_the_team_asked():
+    assert topics_from(topic_ai(group("PhD scholars", [], [1]), asked_for=["x"])) == ([], [])
+
+
+def test_no_topics_are_made_up_when_the_web_gives_nothing():
+    with pytest.raises(AIError, match="found no people"):
+        topics_from(topic_ai(group("From memory")), web={"https://x.example/a": 403})
 
 
 # --- opening pages ----------------------------------------------------------------------------
@@ -294,7 +358,14 @@ def test_search_reads_results_resumes_a_pause_and_adds_up_the_cost():
     ai, calls = claude(reply([NS(type="server_tool_use")], "pause_turn", 0), reply([hits, NS(type="text")]))
     assert ai.search("q") == [Result("https://a.example", "A")]
     assert calls[1]["messages"][1]["role"] == "assistant"
-    assert ai.searches == 1 and ai.dollars == pytest.approx(0.01 + 2 * (0.001 + 0.00005))
+    assert ai.searches == 1 and ai.spent["web searches"] == pytest.approx(0.01 + 2 * (0.001 + 0.00005))
+
+
+@pytest.mark.parametrize("reason", ["refusal", "max_tokens", "schema_enforcement_failed"])
+def test_unfinished_answers_are_not_used(reason):
+    ai, _ = claude(reply([NS(type="text", text="{}")], reason, 0))
+    with pytest.raises(AIError):
+        ai.ask("plan", "s", "p", {})
 
 
 def test_failed_searches_and_the_spending_limit():
@@ -313,80 +384,153 @@ def program(tmp_path, monkeypatch):
     finder = FakeSheets(show=[["Audience", "600k"]],
                         Defence=[["FALSE", "Bomb disposal experts", "People who defused bombs"]])
     shortlist = FakeSheets()
-    ai = FakeAI(found=WEB, check_person=evidence)
+    ai = FakeAI(found=TOPIC_WEB, check_person=evidence)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setattr(cli, "get_credentials", lambda settings: None)
     monkeypatch.setattr(cli, "TopicSheet", lambda creds, sid="": TopicSheet(creds, sid, api=finder))
     monkeypatch.setattr(cli, "ShortlistSheet", lambda creds, sid="": ShortlistSheet(creds, sid, api=shortlist))
     monkeypatch.setattr(cli, "AI", lambda *a: ai)
-    monkeypatch.setattr(cli, "Reader", lambda: Reader(get=FakeWeb(WEB)))
+    monkeypatch.setattr(cli, "Reader", lambda: Reader(get=FakeWeb(TOPIC_WEB)))
     assert cli.main(["connect", SHEET_ID]) == 0
     return NS(finder=finder.tabs, shortlist=shortlist, ai=ai)
 
 
-def test_report_then_ticks_then_deeper(program, capsys):
+@pytest.fixture
+def finds(program):
+    """Set what the topic search answers. Returns a function that runs `guests topics`."""
+    program.finder["OLD_Defence"] = [list(OLD_TOPIC_FIELDS), ["FALSE", "Bomb disposal experts"]]
+    del program.finder["Defence"]
+
+    def run(*groups, asked_for=(), options=()):
+        ai = topic_ai(*groups, asked_for=asked_for)
+        program.ai.answers.update({k: ai.answers[k] for k in ("plan topics", "read topic page",
+                                                              "group topics")})
+        return cli.main(["topics", "defence", "--notes", "; ".join(asked_for), *options])
+    return run
+
+
+def tab(rows, *columns):
+    """Some columns of a topic tab, without the header."""
+    return [tuple((row + [""] * 10)[rows[0].index(c)] for c in columns) for row in rows[1:]]
+
+
+def test_topics_with_a_winner_then_ticks_then_deeper(program, finds, capsys):
     assert cli.main(["check"]) == 0
     assert cli.main(["deeper"]) == 0 and "Nothing ticked yet" in capsys.readouterr().out
-    assert cli.main(["report", "defence"]) == 0
-    people = program.finder["Defence people"]
-    assert [row[1] for row in people[1:]] == ["Arun Desai"]
-    assert people[1][0] is False and STORY_1 in people[1][6]
-    assert "topics" not in [step for step, _ in program.ai.asked]  # the tab already had topics
+    old = json.dumps(program.finder["OLD_Defence"])
+    assert finds(group("Bomb disposal experts", [1, 2]), group("Nobody left", [1, 2])) == 0
+    rows = program.finder["Defence"]
+    # A topic in the renamed tab is not a repeat. One without a winner is left out.
+    assert tab(rows, "Topic", "Winner") == [("Bomb disposal experts", "Arun Desai")]
+    assert rows[1][0] is False and STORY_1 in rows[1][7]
+    assert json.dumps(program.finder["OLD_Defence"]) == old
 
-    asked = len(program.ai.asked)
-    assert cli.main(["report", "defence"]) == 0  # nothing left to do, so nothing is spent
-    assert len(program.ai.asked) == asked
-
-    people[1][0] = program.finder["Defence"][1][0] = True  # you tick the person and the topic
+    rows[1][0] = True
     before = json.dumps(program.finder)
-    assert cli.main(["picked"]) == 0 and "Person: Arun Desai" in capsys.readouterr().out
+    assert cli.main(["picked"]) == 0 and "(Arun Desai)" in capsys.readouterr().out
     assert cli.main(["deeper"]) == 0
     assert json.dumps(program.finder) == before  # the deeper search only writes to its own Sheet
-    rows = program.shortlist.tabs["Bomb disposal experts"]
-    assert [row[1] for row in rows] == ["Person", "Arun Desai"]
-    assert SHOW_TAB not in program.shortlist.tabs
-
+    assert [row[1] for row in program.shortlist.tabs["Bomb disposal experts"]] == ["Person", "Arun Desai"]
     plan = [p for step, p in program.ai.asked if step == "plan"][-1]
     assert "Find more like them:\n- Arun Desai" in plan
     asked = len(program.ai.asked)
+    assert cli.main(["deeper"]) == 0 and len(program.ai.asked) == asked  # done, so nothing is spent
+
+
+def test_every_request_is_accounted_for(program, finds, capsys):
+    program.ai.answers["match requests"] = {"matches": [dict(request=1, winner=1), dict(request=2, winner=0),
+                                                        dict(request=9, winner=5)]}
+    assert finds(group("Army experts", [1, 2], [1, 2]), group("PhD scholars", [], [3]), group("Spare"),
+                 asked_for=["bomb disposal", "HAL", "PhD scholars", "BEL"], options=["--count", "2"]) == 0
+    assert tab(program.finder["Defence"], "Topic", "Winner", "The episode") == [
+        ("Army experts", "Arun Desai", "He spent nine hours on a scooter bomb in 1993."),
+        ("PhD scholars", "", "No winner yet: nobody could be proven.")]
+    said = capsys.readouterr().out
+    assert "- bomb disposal: Arun Desai" in said
+    assert "- HAL: NO STRONG WINNER, part of Army experts" in said
+    assert "- PhD scholars: NO STRONG WINNER, part of PhD scholars" in said
+    assert "- BEL: NO STRONG WINNER, not in any topic this time" in said
+
+
+def test_the_winner_is_the_best_proven_story_and_others_are_runners_up():
+    people = [Person(n, "t", who="w", episode="e") for n in ("First", "Second", "Third")]
+    ai = FakeAI(rank_people={"numbers": [3, 1, 8]})
+    assert [p.name for p in researcher(ai)._rank(TOPIC, people, ())] == ["Third", "First", "Second"]
+
+
+def test_people_seen_while_finding_topics_are_considered_for_the_winner():
+    ai = FakeAI(found=WEB, check_person=evidence, read_page={"people": []}, choose_people={"numbers": [1]})
+    known = [Candidate("Arun Desai", "officer", "bomb", ["https://paper-one.example/desai"])]
+    proven, failed = researcher(ai).find_best(TOPIC, 1, 2, 1, set(), known=known)
+    assert [p.name for p in proven] == ["Arun Desai"] and failed == []
+    assert "plan" not in [step for step, _ in ai.asked]  # enough names, so no search for more
+
+
+def test_the_deeper_search_starts_from_everyone_already_proven(program, capsys):
+    state = cli.State(cli.Path(cli.CONFIG_FILE))
+    people = [Person(n, "t", who="w", episode="e", proof=[("q", "https://a.example")])
+              for n in ("Win Ner", "Sec Ond", "Remo Ved")]
+    state.save_people("Defence", "Bomb disposal experts", people)
+    program.finder["Defence"][1] = ["TRUE", "Bomb disposal experts", "c", "Win Ner", "w", "e", "", "q",
+                                    "Sec Ond: e"]
+    assert cli.main(["deeper"]) == 0
+    assert "already proven" in capsys.readouterr().out
+    rows = program.shortlist.tabs["Bomb disposal experts"]
+    assert [row[1] for row in rows[1:]] == ["Win Ner", "Sec Ond", "Arun Desai"]
+    # Only the one missing person was checked.
+    assert not [p for step, p in program.ai.asked if step == "check person" and ("Win" in p or "Sec" in p)]
+    asked = len(program.ai.asked)
     assert cli.main(["deeper"]) == 0 and len(program.ai.asked) == asked
-    assert [row[1] for row in program.shortlist.tabs["Bomb disposal experts"]] == ["Person", "Arun Desai"]
 
 
-def test_report_can_be_limited_to_named_topics(program):
-    assert cli.main(["report", "defence", "--only", "bomb disposal", "--only", "ISRO founders"]) == 0
-    assert [row[1] for row in program.finder["Defence"][1:]] == ["Bomb disposal experts", "ISRO founders"]
+def test_nobody_is_searched_for_when_enough_are_proven(program):
+    state = cli.State(cli.Path(cli.CONFIG_FILE))
+    state.save_people("Defence", "Bomb disposal experts", [Person("Win Ner", "t"), Person("Sec Ond", "t")])
+    program.finder["Defence"][1] = ["TRUE", "Bomb disposal experts", "c", "Win Ner", "", "", "", "", "Sec Ond"]
+    assert cli.main(["deeper", "--people", "1"]) == 0
+    assert {step for step, _ in program.ai.asked} <= {"profile"}
 
 
-def test_a_stopped_run_keeps_what_it_found_and_goes_on_later(program, capsys):
-    def broke(_prompt):
-        raise StopRun("Reached the spending limit")
-    program.finder["Defence"].append(["FALSE", "Second topic", "c"])
-    plan = program.ai.answers["plan"]
-    program.ai.answers["plan"] = lambda prompt: broke(prompt) if "Topic: Second" in prompt else plan
-    assert cli.main(["report", "defence", "--people", "1"]) == 1
+def test_people_proven_long_ago_are_checked_again(program):
+    state = cli.State(cli.Path(cli.CONFIG_FILE))
+    state.save_people("Defence", "t", [Person("Win Ner", "t")])
+    assert list(state.people("Defence", "t")) == ["winner"]
+    next(iter(state.values["proven"].values()))["date"] = "2026-01-01"
+    assert state.people("Defence", "t") == {}
+
+
+def test_an_old_tab_must_be_renamed_before_anything_is_spent(program, capsys):
+    program.finder["Defence"] = [list(OLD_TOPIC_FIELDS), ["FALSE", "Radar"]]
+    assert cli.main(["topics", "defence"]) == 1
+    assert "Rename it" in capsys.readouterr().err and program.ai.asked == []
+
+
+def test_a_stopped_run_keeps_finished_topics(program, finds, capsys):
+    def plan(prompt):
+        if "Topic: Second" in prompt:
+            raise StopRun("Reached the spending limit")
+        return {"searches": ["x"]}
+    program.ai.answers["plan"] = plan
+    assert finds(group("First", [1, 2], [1]), group("Second", [1, 2], [2]), asked_for=["HAL", "BEL"]) == 1
     captured = capsys.readouterr()
-    assert "spending limit" in captured.err and "1 proven people added" in captured.out
-    assert len(program.finder["Defence people"]) == 2
-
-    program.ai.answers["plan"], program.ai.asked = plan, []
-    assert cli.main(["report", "defence"]) == 0
-    assert all("Topic: Second topic" in p for step, p in program.ai.asked if step == "plan")
+    assert "spending limit" in captured.err and "1 topic(s) added" in captured.out
+    assert "- BEL: not in any topic this time" in captured.out
+    assert tab(program.finder["Defence"], "Topic") == [("First",)]
 
 
-def test_people_who_fail_go_to_their_own_tab(program):
+def test_people_who_fail_go_to_their_own_tab(program, finds):
     program.ai.answers["check person"] = lambda p: evidence(p, story=[])
-    assert cli.main(["report", "defence"]) == 0
-    assert "Defence people" not in program.finder
+    assert finds(group("Bomb disposal experts", [1, 2])) == 0
+    assert "Defence" not in program.finder
     row = program.finder["Not proven yet"][1]
     assert row[0] == "Arun Desai" and "no specific story" in row[3] and "paper-one" in row[4]
 
 
-def test_a_topic_whose_searches_fail_is_tried_again_next_time(program, capsys):
+def test_a_ticked_topic_of_your_own_gets_people_too(program, capsys):
+    program.finder["Defence"][1][0] = "TRUE"  # typed by hand, so it has no winner
     program.ai.found = []
-    assert cli.main(["report", "defence"]) == 0
-    assert "Left this topic for the next run" in capsys.readouterr().out
+    assert cli.main(["deeper"]) == 0 and "Left this topic for the next run" in capsys.readouterr().out
     program.ai.found = [Result(u, "News") for u in WEB]
-    assert cli.main(["report", "defence"]) == 0
-    assert program.finder["Defence people"][1][1] == "Arun Desai"
+    assert cli.main(["deeper"]) == 0
+    assert program.shortlist.tabs["Bomb disposal experts"][1][1] == "Arun Desai"
