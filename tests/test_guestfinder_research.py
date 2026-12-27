@@ -18,7 +18,8 @@ from guestfinder.ai import AI, AIError, Result, StopRun
 from guestfinder.pages import Page, Reader, may_open, read_html, same_article
 from guestfinder.research import Candidate, Researcher
 from guestfinder.sheet import SHOW_TAB, ShortlistSheet, TopicSheet
-from tests.test_guestfinder import SHEET_ID, FakeSheets
+from guestfinder.topics import find_topics
+from tests.test_guestfinder import SHEET_ID, FakeSheets, listed
 
 TODAY = date(2026, 12, 27)
 TOPIC = {"topic": "Bomb disposal experts", "covers": "People who defused bombs", "niche": "Defence"}
@@ -221,6 +222,67 @@ def test_profile_keeps_only_what_is_printed_on_a_page():
     assert not any("youtube" in u or "linkedin" in u for u in work.reader._get.asked)
 
 
+# --- finding topics ---------------------------------------------------------------------------
+ANITA = "Anita Rao left ISRO after 14 years to build rocket engines in a Bengaluru garage."
+
+
+def group(name, people=(1, 2), asked_for=False):
+    return dict(topic=name, covers="c", why="w", people=list(people), asked_for=asked_for)
+
+
+def topic_ai(*groups, more=()):
+    """Claude, for topic finding. Reads one real person from each page, and invents another."""
+    def read(prompt):
+        real = [("Arun Desai", STORY_1), ("Anita Rao", ANITA)]
+        return {"people": [dict(name=n, kind="k", story="s", quote=q) for n, q in real if q in prompt]
+                + [dict(name="Made Up", kind="k", story="s", quote="Nobody wrote this sentence.")]}
+    asks = [list(more), []]
+    return FakeAI(plan_topics={"searches": ["ISRO founders", "bomb disposal officers"]},
+                  read_topic_page=read, group_topics=lambda _: {
+                      "topics": list(groups), "more_searches": asks.pop(0) if asks else []})
+
+
+TOPIC_WEB = {**WEB, "https://space.example/rao": article(ANITA)}
+
+
+def topics_from(ai, existing=(), web=TOPIC_WEB, notes=""):
+    ai.found = ai.found or [Result(u, "News") for u in web]
+    return find_topics(researcher(ai, web), "Defence", 12, list(existing), notes)
+
+
+def test_topics_come_from_people_on_real_pages():
+    ai = topic_ai(group("Scientists turned founders", [2, 1, 99]), group("One person only", [1]),
+                  group("Empty", []), group("PhD scholars", [], asked_for=True),
+                  group("waste to wealth"), group("Scientists Turned Founders"))
+    got = topics_from(ai, [listed("Waste-to-Wealth")], notes="PhD scholars")
+    assert [t["topic"] for t in got] == ["Scientists turned founders", "PhD scholars"]
+    assert got[0]["examples"] == "Anita Rao, k\nArun Desai, k"
+    assert got[0]["where_to_look"] == "https://space.example/rao\nhttps://paper-one.example/desai"
+    assert "Nobody found yet" in got[1]["examples"]
+    prompt = [p for step, p in ai.asked if step == "group topics"][0]
+    assert "PhD scholars" in prompt and "Made Up" not in prompt
+
+
+def test_thin_topics_are_searched_once_more():
+    ai = topic_ai(group("A topic"), more=["PhD scholars defence research"])
+    late = [Result("https://late.example/x", "News")]
+    first = [Result(u, "News") for u in WEB]
+    ai.search = lambda q: ai.queries.append(q) or (late if "PhD" in q else first)
+    topics_from(ai, web={**WEB, "https://late.example/x": article(ANITA)})
+    assert ai.queries == ["ISRO founders", "bomb disposal officers", "PhD scholars defence research"]
+    prompts = [p for step, p in ai.asked if step == "group topics"]
+    assert "Anita Rao" not in prompts[0] and "Anita Rao" in prompts[1]
+
+
+def test_empty_topics_are_kept_only_when_the_team_asked():
+    assert topics_from(topic_ai(group("PhD scholars", [], asked_for=True))) == []
+
+
+def test_no_topics_are_made_up_when_the_web_gives_nothing():
+    with pytest.raises(AIError, match="found no people"):
+        topics_from(topic_ai(group("From memory")), web={"https://x.example/a": 403})
+
+
 # --- opening pages ----------------------------------------------------------------------------
 def test_sites_that_say_no_are_left_alone():
     web = FakeWeb({"https://a.example/x": article("Hello"), "https://b.example/x": 403,
@@ -297,6 +359,13 @@ def test_search_reads_results_resumes_a_pause_and_adds_up_the_cost():
     assert ai.searches == 1 and ai.dollars == pytest.approx(0.01 + 2 * (0.001 + 0.00005))
 
 
+@pytest.mark.parametrize("reason", ["refusal", "max_tokens", "schema_enforcement_failed"])
+def test_unfinished_answers_are_not_used(reason):
+    ai, _ = claude(reply([NS(type="text", text="{}")], reason, 0))
+    with pytest.raises(AIError):
+        ai.ask("plan", "s", "p", {})
+
+
 def test_failed_searches_and_the_spending_limit():
     failed = NS(type="web_search_tool_result", content=NS(error_code="unavailable"))
     ai, _ = claude(reply([failed]), limit=0.5)
@@ -352,6 +421,28 @@ def test_report_then_ticks_then_deeper(program, capsys):
     asked = len(program.ai.asked)
     assert cli.main(["deeper"]) == 0 and len(program.ai.asked) == asked
     assert [row[1] for row in program.shortlist.tabs["Bomb disposal experts"]] == ["Person", "Arun Desai"]
+
+
+def test_topics_in_a_fresh_tab_then_a_report_on_them(program, capsys):
+    ai = topic_ai(group("Bomb disposal experts"), group("Second", [1, 2]))
+    program.ai.answers.update({k: ai.answers[k] for k in ("plan topics", "read topic page", "group topics")})
+    program.ai.found = [Result(u, "News") for u in TOPIC_WEB]
+    old = json.dumps(program.finder["Defence"])
+    TOPICS = ["topics", "defence", "--notes", "ISRO founders", "--fresh"]
+    WEB_BEFORE = dict(WEB)
+    WEB.update(TOPIC_WEB)
+    try:
+        assert cli.main(TOPICS) == 0 and cli.main(TOPICS) == 0
+    finally:
+        WEB.clear()
+        WEB.update(WEB_BEFORE)
+    assert json.dumps(program.finder["Defence"]) == old
+    for tab in ("Defence 2", "Defence 3"):  # each fresh start ignores the earlier ones
+        assert [row[1] for row in program.finder[tab][1:]] == ["Bomb disposal experts", "Second"]
+    grouping = [p for step, p in program.ai.asked if step == "group topics"][-1]
+    assert "Already on the list" not in grouping and "Niche: Defence\n" in grouping
+    assert cli.main(["report", "defence 2", "--people", "1"]) == 0
+    assert program.finder["Defence 2 people"][1][1] == "Arun Desai"
 
 
 def test_report_can_be_limited_to_named_topics(program):

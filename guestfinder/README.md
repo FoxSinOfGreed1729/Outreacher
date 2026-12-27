@@ -43,14 +43,24 @@ reads before every search. If Google says the sign-in has expired, run `outreach
    person gets a fuller profile. Everyone there has other angles, past interviews and videos, and
    official ways to reach them.
 
-`guests topics "defence"` only suggests topics, without looking for people. `guests picked` lists
-your ticks. The program never changes a row that is already there.
+`guests topics "defence"` finds topics only, with example people who are not proven yet. Add `--fresh`
+to start the niche again in a new tab, such as **Defence 2**, without looking at its old topics.
+Then use that tab's name: `guests report "defence 2"`. `guests picked` lists your ticks. The program
+never changes a row that is already there.
 
 | Option | For | Meaning |
 | --- | --- | --- |
 | `--people 6` | report, deeper | Proven people wanted per topic (4 for report, 8 for deeper) |
-| `--limit 300` | report, deeper | Stop when this run has cost about this many rupees (500) |
+| `--limit 300` | topics, report, deeper | Stop when this run has cost about this many rupees (500) |
 | `--again` | report, deeper | Search topics that were already done, for more people |
+
+## How it finds topics
+
+Topics come from the web, not from the AI's memory. The program searches the niche about 12 ways,
+with a search for each thing in `--notes`. It opens up to 20 pages, lists the real people they tell
+about, and groups those people into topics. Then it searches again for topics that are still thin.
+Plain code confirms that each person is really on the page. A topic needs at least two real people,
+unless you asked for it in `--notes`. The tab shows the people and the pages behind each topic.
 
 ## How someone gets on the list
 

@@ -4,8 +4,8 @@ The `guests` command.
     guests check                 test the key, the search, page opening and the Sheet
     guests connect <link>        use an existing Guest finder Sheet
     guests new-sheet             or create a fresh one
-    guests topics "defence"      suggest topics for a niche, without looking for people
-    guests report "defence"      suggest topics and find proven people for each one
+    guests topics "defence"      find topics for a niche on the web, with example people
+    guests report "defence"      find topics, then proven people for each one
     guests picked                list the topics and people you ticked
     guests deeper                search deeper on what you ticked, in the Guest shortlist Sheet
 
@@ -16,6 +16,7 @@ the same Claude key and the same Google sign-in (`outreach login`).
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from .ai import AI, AIError, StopRun
 from .pages import Reader
 from .research import Candidate, Person, Researcher, person_key
 from .sheet import SheetError, ShortlistSheet, TopicSheet, sheet_id_from
-from .topics import suggest_topics, topic_key
+from .topics import find_topics, topic_key
 
 CONFIG_FILE = "guestfinder.yaml"  # the two Sheet IDs and which topics are done; not committed
 
@@ -42,23 +43,26 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("connect", help="use an existing Guest finder Sheet")
     c.add_argument("link", help="the Sheet's link, in quotes")
     sub.add_parser("new-sheet", help="create a new Guest finder Sheet")
-    t = sub.add_parser("topics", help="suggest topics for a niche, without looking for people")
-    r = sub.add_parser("report", help="suggest topics and find proven people for each one")
+    t = sub.add_parser("topics", help="find topics for a niche on the web, with example people")
+    r = sub.add_parser("report", help="find topics, then proven people for each one")
     for command in (t, r):
         command.add_argument("niche", help='the broad niche, e.g. "corporate"; it becomes the tab name')
         command.add_argument("--notes", default="", help="anything specific you want from this niche")
-        command.add_argument("--count", type=int, help="how many topics to suggest")
+        command.add_argument("--count", type=int, help="how many topics (default 12)")
     r.add_argument("--only", action="append", default=[], metavar="TOPIC",
                    help="research just this topic; repeat it for more than one")
+    t.add_argument("--fresh", action="store_true",
+                   help="start the niche again in a new tab, without looking at its old topics")
     sub.add_parser("picked", help="list the topics and people you ticked")
     d = sub.add_parser("deeper", help="search deeper on the topics and people you ticked")
     for command, people in ((r, 4), (d, 8)):
         command.add_argument("--people", type=int, default=people,
                              help=f"proven people wanted per topic (default {people})")
-        command.add_argument("--limit", type=float, default=500, metavar="RUPEES",
-                             help="stop when the run has cost this much (default 500)")
         command.add_argument("--again", action="store_true",
                              help="search topics again that were already done, for more people")
+    for command in (t, r, d):
+        command.add_argument("--limit", type=float, default=500, metavar="RUPEES",
+                             help="stop when the run has cost this much (default 500)")
     args = parser.parse_args(argv)
     if getattr(args, "count", None) is not None and not 1 <= args.count <= 30:
         parser.error("--count must be between 1 and 30")
@@ -107,8 +111,11 @@ def _run(args) -> None:
     if args.command == "check":
         _check(settings, sheet)
     elif args.command == "topics":
-        _add_topics(_ai(settings, 500), sheet, args)
-        print(f"\nTick the ones you want: {sheet.link}")
+        work = Researcher(_ai(settings, args.limit), Reader(), sheet.about_show())
+        try:
+            _add_topics(work, sheet, args, args.fresh)
+        finally:
+            _summary(work.ai, work.reader, "Topic search finished", sheet.link)
     elif args.command == "report":
         _report(settings, state, sheet, args)
     elif args.command == "picked":
@@ -122,23 +129,33 @@ def _run(args) -> None:
         _deeper(settings, state, sheet, args)
 
 
-def _add_topics(ai: AI, sheet: TopicSheet, args) -> str:
-    """Suggest topics and add them to the niche's tab. Returns the tab's name."""
+def _add_topics(work: Researcher, sheet: TopicSheet, args, fresh: bool = False) -> None:
+    """Find topics on the web and add them to the niche's tab, or to a new tab if ``fresh``."""
     tab, existing = sheet.niche_tab(args.niche), sheet.topics()
-    topics = suggest_topics(ai, tab, args.count or 12, sheet.about_show(), existing, args.notes)
+    niche = tab
+    if fresh:
+        # Start again without the old suggestions, which would otherwise count as repeats.
+        taken = {t["niche"] for t in existing}
+        earlier = {name for name in taken if re.fullmatch(rf"{re.escape(niche)}( \d+)?", name)}
+        existing = [t for t in existing if t["niche"] not in earlier]
+        number = 2
+        while tab in taken:
+            tab, number = sheet.niche_tab(f"{niche} {number}"), number + 1
+    topics = find_topics(work, niche, args.count or 12, existing, args.notes)
     if not topics:
-        print("No new topics: everything suggested is already in the Sheet.")
-        return tab
+        print("No new topics: everything found is already in the Sheet.")
+        return
     sheet.add_topics(tab, topics)
     for topic in topics:
-        print(f"- {topic['topic']}: {topic['covers']}")
-    print(f"Added {len(topics)} topic(s) to the {tab} tab.")
-    return tab
+        people = topic["examples"].replace("\n", "; ")
+        print(f"- {topic['topic']}: {topic['covers']}\n    {people}")
+    print(f"Added {len(topics)} topic(s) to the {tab} tab.", flush=True)
 
 
 def _report(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
     """Find a few proven people for each topic in a niche."""
     ai = _ai(settings, args.limit)
+    researcher = Researcher(ai, Reader(), sheet.about_show())
     tab = sheet.niche_tab(args.niche)
     listed = [t for t in sheet.topics() if t["niche"] == tab]
     if args.only:
@@ -149,7 +166,7 @@ def _report(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
         # Running the same command again goes on with the search, without new suggestions.
         request = f"{args.notes} {args.count or ''}"
         if not listed or (request.strip() and not state.is_done("suggested", tab, request)):
-            _add_topics(ai, sheet, args)
+            _add_topics(researcher, sheet, args)
             state.mark_done("suggested", tab, request)
     listed = [t for t in sheet.topics() if t["niche"] == tab]
     chosen = [t for t in listed if not args.only or any(t in _matching(listed, n) for n in args.only)]
@@ -160,7 +177,6 @@ def _report(settings: Settings, state: State, sheet: TopicSheet, args) -> None:
               "Add --again to look for more people in them.")
         return
 
-    researcher = Researcher(ai, Reader(), sheet.about_show())
     skip = {person_key(p["person"]) for p in sheet.people() + sheet.unproven()}
     total = 0
     try:

@@ -26,7 +26,7 @@ from datetime import date
 from outreach.finding import name_key
 
 from .ai import AI, NUMBER, TEXT, YES_NO, AIError, Result, StopRun, many, record
-from .pages import Page, Reader, may_open, name_words, same_article, site_of
+from .pages import MAX_TEXT, Page, Reader, may_open, name_words, same_article, site_of
 
 WORKERS = 4  # requests at the same time
 PAGES_PER_ROUND = 12
@@ -181,7 +181,7 @@ class Researcher:
             self.say(f"  Round {number}: searching")
             searches = self._plan(topic, searched, checked, liked)
             searched += searches
-            found = self._search_all(searches)
+            found = self.search_all(searches)
             if not found and number == 1:
                 raise AIError("none of the searches returned anything")
             results = [r for r in found if r.url not in opened]
@@ -192,7 +192,7 @@ class Researcher:
             chosen = self._choose(topic, candidates, 2 * (want - proven), liked)
             while chosen and proven < want:
                 batch, chosen = chosen[:WORKERS], chosen[WORKERS:]
-                for person in self._each(lambda c: self.check(c, topic), batch):
+                for person in self.each(lambda c: self.check(c, topic), batch):
                     seen.add(person_key(person.name))
                     checked.append(person)
                     proven += not person.failed
@@ -217,13 +217,13 @@ class Researcher:
 
     def _pick_pages(self, topic: dict, results: list[Result]) -> list[str]:
         """Choose which results to open."""
-        results = [r for r in _unique(results) if may_open(r.url)][:60]
+        results = [r for r in unique(results) if may_open(r.url)][:60]
         if len(results) <= PAGES_PER_ROUND:
             return [r.url for r in results]
         listed = "\n".join(f"{i}. {r.title} | {r.url}" for i, r in enumerate(results, 1))
         answer = self._ask("pick pages", PICK_PAGES, f"{self._brief(topic)}\n\nSearch results:\n{listed}"
                            f"\n\nChoose up to {PAGES_PER_ROUND}.", effort="low")
-        return [r.url for r in _numbered(answer["numbers"], results)][:PAGES_PER_ROUND]
+        return [r.url for r in numbered(answer["numbers"], results)][:PAGES_PER_ROUND]
 
     def _read_pages(self, topic: dict, urls: list[str]) -> list[Candidate]:
         """Open pages and list the people they name, joining the same person across pages."""
@@ -232,12 +232,12 @@ class Researcher:
             if not page:
                 return []
             answer = self._ask("read page", READ_PAGE, f"Topic: {topic['topic']}. {topic['covers']}\n"
-                               f"Page: {page.title}\n\n{page.text[:40_000]}", effort="low")
+                               f"Page: {page.title}\n\n{page.text[:MAX_TEXT]}", effort="low")
             # A name or sentence that isn't on the page was made up, so it is dropped.
             return [(p, url) for p in answer["people"] if page.about(p["name"]) and page.has(p["quote"])]
 
         found: dict[str, Candidate] = {}
-        for person, url in (item for items in self._each(read, urls) for item in items):
+        for person, url in (item for items in self.each(read, urls) for item in items):
             key = person_key(person["name"])
             if not key:
                 continue
@@ -253,7 +253,7 @@ class Researcher:
         listed = "\n".join(f"{i}. {p.name}, {p.role}. {p.story}" for i, p in enumerate(people, 1))
         answer = self._ask("choose people", CHOOSE, f"{self._brief(topic, liked)}\n\nPeople:\n{listed}"
                            f"\n\nChoose up to {most}.")
-        return _numbered(answer["numbers"], people)[:most]
+        return numbered(answer["numbers"], people)[:most]
 
     # --- one person -----------------------------------------------------------
     def check(self, candidate: Candidate, topic: dict) -> Person:
@@ -349,7 +349,7 @@ class Researcher:
         """Add other angles, past interviews and ways to reach them to a proven person."""
         searches = [f"{person.name} interview podcast talk", f"{person.name} YouTube",
                     f"{person.name} {person.topic} contact email", f"{person.name} {self.today.year}"]
-        results = self._search_all(searches)
+        results = self.search_all(searches)
         try:
             pages = self._pages_about(person.name, person.urls, [], 9, results)
             found = self._ask("profile", PROFILE, f"Person: {person.name}. {person.who}\nMain story: "
@@ -377,7 +377,7 @@ class Researcher:
                                    and p["text"] not in person.check_first]
         # Videos and LinkedIn are never opened, so only results that name the person are shown.
         words = [w.lower() for w in name_words(person.name)]
-        for r in _unique(results):
+        for r in unique(results):
             named = words and all(w in r.title.lower() for w in (words[0], words[-1]))
             if named and re.search(r"youtube\.com/watch|youtu\.be/", r.url):
                 person.interviews.append(f"Video, not watched: {r.title}: {r.url}")
@@ -389,16 +389,16 @@ class Researcher:
     def _pages_about(self, name: str, urls: list[str], searches: list[str], most: int,
                      results: list[Result] = ()) -> list[Page]:
         """Open pages that mention this person, new sites first, starting with the ones known."""
-        results = list(results) or self._search_all(searches)
+        results = list(results) or self.search_all(searches)
         pages = [p for p in map(self.reader.open, urls[:4]) if p and p.about(name)]
         sites = {site_of(p.url) for p in pages}
-        waiting = [r.url for r in _unique(results) if may_open(r.url) and r.url not in urls]
+        waiting = [r.url for r in unique(results) if may_open(r.url) and r.url not in urls]
         # Pages on sites not used yet come first, because separate sources matter most.
         waiting.sort(key=lambda url: site_of(url) in sites)
         for start in range(0, min(len(waiting), 16), WORKERS):
             if len(pages) >= most:
                 break
-            opened = self._each(self.reader.open, waiting[start:start + WORKERS])
+            opened = self.each(self.reader.open, waiting[start:start + WORKERS])
             pages += [p for p in opened if p.about(name)]
         return pages[:most]
 
@@ -412,13 +412,13 @@ class Researcher:
                     kept.append((claim["quote"].strip(), page))
         return kept
 
-    def _search_all(self, searches: list[str]) -> list[Result]:
+    def search_all(self, searches: list[str]) -> list[Result]:
         """Run several searches, taking turns between them so each one is represented."""
-        lists = self._each(self.ai.search, searches)
+        lists = self.each(self.ai.search, searches)
         longest = max(map(len, lists), default=0)
         return [found[i] for i in range(longest) for found in lists if i < len(found)]
 
-    def _each(self, work, items: list) -> list:
+    def each(self, work, items: list) -> list:
         """Do something for several items at once. Items that fail or give nothing are left out."""
         def attempt(item):
             try:
@@ -443,7 +443,7 @@ class Researcher:
         if topic.get("notes"):
             parts.append(f"The team's note on this topic: {topic['notes']}")
         if topic.get("examples"):
-            parts.append(f"Possible starting points, not checked: {topic['examples']}")
+            parts.append(f"Starting points: {topic['examples']}")
         if liked:
             parts.append("People the team ticked. Find more like them:\n- " + "\n- ".join(liked))
         return "\n\n".join(parts + [self._show()])
@@ -460,12 +460,12 @@ def _extracts(name: str, pages: list[Page]) -> str:
                        f"Title: {page.title}\n{page.about(name)}" for i, page in enumerate(pages, 1))
 
 
-def _numbered(numbers: list[int], items: list) -> list:
+def numbered(numbers: list[int], items: list) -> list:
     """The items with these numbers, counting from 1, without repeats or wrong numbers."""
     return [items[n - 1] for n in dict.fromkeys(numbers) if 1 <= n <= len(items)]
 
 
-def _unique(results: list[Result]) -> list[Result]:
+def unique(results: list[Result]) -> list[Result]:
     """Drop results that point to the same page, keeping the order."""
     kept: dict[str, Result] = {}
     for r in results:
