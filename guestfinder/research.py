@@ -103,16 +103,20 @@ WRITE = """You write one row of a guest shortlist for a podcast team in India. U
 If a quote doesn't say it, leave it out. Plain, short English. No praise words.
 
 - who: one or two sentences on who the person is and what they do now.
-- episode: two or three sentences telling the story that would make people watch. Be concrete.
+- episode: two or three sentences telling the story that would make people watch. Be concrete. Tell
+  only what happened. Never write about the episode itself, such as "the talk can cover".
 - real_story: true only if there is a specific event or achievement that could carry an hour. A job
   title, a long career or an award on its own is not a story.
-- fits: true only if the person fits the topic and the notes about the show.
-  False if a quote shows they break one of the team's rules.
-- reason: one short sentence explaining real_story and fits."""
+- in_topic: true only if the person themselves is the kind of person in "What it covers". Compare what
+  they are with each part of it. Someone who only works with such people, comments on them or gets
+  money from them is not one: a founder who talks about investors is not an investor.
+- fits: true only if the person suits the notes about the show. False if a quote shows they break one
+  of the team's rules.
+- reason: one short sentence explaining any answer that is false."""
 
-VERIFY = """You are a strict fact checker. Compare the text with the quotes. List every statement in the
-text that the quotes do not clearly support, including wrong numbers, dates, places and roles, and
-anything exaggerated. An empty list means everything is supported."""
+VERIFY = """You are a strict fact checker. Compare the text with the quotes. Go through every statement in the
+text: numbers, dates, places, roles, events. supported is false if the quotes do not clearly say it, or
+if it is exaggerated. Past and present matter: "was a member" does not support "is a member"."""
 
 PROFILE = """You prepare a fuller profile of one podcast guest, using numbered extracts from web pages. Use only
 pages that are clearly about this person. Copy every quote exactly from the page with that number.
@@ -141,8 +145,8 @@ SCHEMAS = {
                            now=many(_PROOF), service=many(_PROOF), problems=many(_PROBLEM),
                            rules=many(record(rule=NUMBER, verdict={"type": "string", "enum": _VERDICTS},
                                              page=NUMBER, quote=TEXT))),
-    "write row": record(who=TEXT, episode=TEXT, real_story=YES_NO, fits=YES_NO, reason=TEXT),
-    "verify row": record(unsupported=many(TEXT)),
+    "write row": record(who=TEXT, episode=TEXT, real_story=YES_NO, in_topic=YES_NO, fits=YES_NO, reason=TEXT),
+    "verify row": record(statements=many(record(statement=TEXT, supported=YES_NO))),
     "profile": record(angles=many(record(text=TEXT, page=NUMBER, quote=TEXT)),
                       interviews=many(record(page=NUMBER, what=TEXT)),
                       contact=many(record(how=TEXT, page=NUMBER, quote=TEXT)),
@@ -326,6 +330,9 @@ class Researcher:
                                     for k in ("who", "story", "now", "service"))
         problems = []
         for problem in found["problems"]:
+            # "Page 2" means nothing outside this step, so name the site instead.
+            problem["text"] = re.sub(r"\b[Pp]age (\d+)", lambda m: site_of(pages[int(m[1]) - 1].url)
+                                     if 1 <= int(m[1]) <= len(pages) else m[0], problem["text"])
             if self._proven([problem], pages, mine, person.name):
                 problems.append((problem["kind"], problem["text"]))
             elif problem["kind"] in ("died", "allegation", "still_serving"):
@@ -367,7 +374,7 @@ class Researcher:
             person.check_first.append(
                 "Confirm what they do now: " + (f"the newest page about it is from {max(dates):%B %Y}."
                                                 if dates else "no dated page shows it."))
-        if not service and _served(person.who):
+        if not service and not topic.get("must") and _served(person.who):
             person.check_first.append("Confirm how many years they served.")
 
     def _rules(self, verdicts: list[dict], topic: dict, pages: list[Page], mine: set[int],
@@ -388,19 +395,22 @@ class Researcher:
     def _write(self, person: Person, topic: dict, quotes: list[tuple[str, Page]]) -> dict | None:
         """Write the row from proven quotes only, then fact check it. None if it fails."""
         facts = "\n".join(f'- "{quote}" ({page.published or "no date"})' for quote, page in quotes)
-        request = (f"Person: {person.name}\nTopic: {topic['topic']}\n{self._show()}\n{rules_text(topic)}"
+        request = (f"Person: {person.name}\nTopic: {topic['topic']}\nWhat it covers: "
+                   f"{topic.get('covers') or topic['topic']}\n{self._show()}\n{rules_text(topic)}"
                    f"\n\nQuotes:\n{facts}")
         complaint = ""
-        for _ in range(2):  # one chance to correct it
+        for _ in range(3):  # two chances to correct it
             row = self._ask("write row", WRITE, request + complaint)
-            if not row["fits"] or not row["real_story"]:
-                person.failed = row["reason"] or "no story strong enough for an episode"
+            if not (row["in_topic"] and row["fits"] and row["real_story"]):
+                reason = row["reason"] or "no story strong enough for an episode"
+                person.failed = ("" if row["in_topic"] else "not the kind of person in this topic: ") + reason
                 return None
             text = f"{row['who']} {row['episode']}"
             checked = self._ask("verify row", VERIFY, f"Text:\n{text}\n\nAbout: {person.name}\n"
                                 f"Quotes:\n{facts}", effort="low")
-            wrong = checked["unsupported"] + [f"The number {n} is not in the quotes."
-                                              for n in sorted(_numbers(text) - _numbers(facts))]
+            wrong = [c["statement"] for c in checked["statements"] if not c["supported"]]
+            wrong += [f"The number {n} is not in the quotes."
+                      for n in sorted(_numbers(text) - _numbers(facts))]
             if not wrong:
                 return row
             complaint = "\n\nYour last version had statements the quotes don't support. Remove them:\n- " \
@@ -458,12 +468,14 @@ class Researcher:
         waiting = [r.url for r in unique(results) if may_open(r.url) and r.url not in urls]
         # Pages on sites not used yet come first, because separate sources matter most.
         waiting.sort(key=lambda url: site_of(url) in sites)
+        maybe = []  # pages with only the surname are often about someone else, so they come last
         for start in range(0, min(len(waiting), 16), WORKERS):
             if len(pages) >= most:
                 break
-            opened = self.each(self.reader.open, waiting[start:start + WORKERS])
-            pages += [p for p in opened if p.about(name)]
-        return pages[:most]
+            for page in self.each(self.reader.open, waiting[start:start + WORKERS]):
+                if page.about(name):
+                    (pages if page.names(name) else maybe).append(page)
+        return (pages + maybe)[:most]
 
     def _proven(self, claims: list[dict], pages: list[Page], allowed: set[int], name: str) -> list[tuple[str, Page]]:
         """Keep the quotes that really are on the page they were said to come from."""
@@ -578,5 +590,7 @@ def _numbers(text: str) -> set[str]:
 
 def _served(who: str) -> bool:
     """Does this describe someone from the forces or police, who needs 10 years of service?"""
-    return bool(re.search(r"\b(army|navy|naval|air force|police|colonel|major|captain|brigadier|"
-                          r"commander|subedar|havildar|veteran|soldier|nsg|bsf|crpf)\b", who, re.I))
+    force = r"(?i:army|navy|air force|police|nsg|bsf|crpf)"
+    return bool(re.search(r"\b(Colonel|Major|Captain|Brigadier|Commander|Subedar|Havildar|Lieutenant|Admiral|"
+                          r"Air Marshal|(?i:veteran|soldier))\b", who)
+                or re.search(rf"\b(?i:served|serving|retired|former|ex)\b.{{0,40}}\b{force}\b", who))

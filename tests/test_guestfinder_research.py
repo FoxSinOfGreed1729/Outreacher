@@ -89,8 +89,8 @@ class FakeAI:
                         "rank people": {"numbers": [2, 1]},
                         "write row": dict(who="A retired Army bomb disposal officer.",
                                           episode="He spent nine hours on a scooter bomb in 1993.",
-                                          real_story=True, fits=True, reason=""),
-                        "verify row": {"unsupported": []},
+                                          real_story=True, in_topic=True, fits=True, reason=""),
+                        "verify row": {"statements": [dict(statement="All fine.", supported=True)]},
                         "profile": dict(angles=[], interviews=[], contact=[], problems=[]),
                         **{k.replace("_", " "): v for k, v in answers.items()}}
 
@@ -172,7 +172,7 @@ def test_old_pages_and_problems_are_shown_under_check_first():
 
 
 def test_a_row_with_a_wrong_number_is_corrected_or_dropped():
-    good = dict(who="An officer.", episode="Nine hours on a bomb.", real_story=True, fits=True, reason="")
+    good = dict(who="An officer.", episode="Nine hours on a bomb.", real_story=True, in_topic=True, fits=True, reason="")
     bad = dict(good, episode="He removed 15 kg of explosive.")
     rows = [bad, good]
     ai = FakeAI(found=WEB, check_person=evidence, write_row=lambda _: rows.pop(0))
@@ -182,7 +182,7 @@ def test_a_row_with_a_wrong_number_is_corrected_or_dropped():
 
 
 def test_a_plain_career_is_not_a_story():
-    row = dict(who="An officer.", episode="", real_story=False, fits=True, reason="Only a job title.")
+    row = dict(who="An officer.", episode="", real_story=False, in_topic=True, fits=True, reason="Only a job title.")
     assert check(FakeAI(found=WEB, check_person=evidence, write_row=row)).failed == "Only a job title."
 
 
@@ -201,6 +201,27 @@ def test_rules_decide_and_need_proof():
                    (3, "broken", "He stood for parliament in 2019."))
     assert person.failed == "" and "Not confirmed: Retired" in person.check_first
     assert not any("talks" in c or "Politicians" in c for c in person.check_first)
+
+
+def test_a_founder_is_not_an_investor():
+    row = dict(who="A founder.", episode="", real_story=True, in_topic=False, fits=True, reason="Only a founder.")
+    ai = FakeAI(found=WEB, check_person=evidence, write_row=row)
+    assert check(ai).failed == "not the kind of person in this topic: Only a founder."
+    assert "What it covers: People who defused bombs" in [p for step, p in ai.asked if step == "write row"][0]
+
+
+def test_problems_name_the_site_instead_of_a_page_number():
+    problem = dict(kind="conflict", text="Page 1 says 1993, page 9 says 1994.", page=1, quote=STORY_1)
+    person = check(FakeAI(found=WEB, check_person=lambda p: evidence(p, problems=[problem])))
+    assert "paper-one.example says 1993, page 9 says 1994." in person.check_first
+
+
+def test_pages_with_only_the_surname_do_not_crowd_out_the_right_ones():
+    others = {f"https://other{n}.example/a": article(f"Priya Desai opened shop {n} in the town.")
+              for n in range(6)}
+    web = {"https://paper-one.example/desai": WEB["https://paper-one.example/desai"], **others,
+           "https://www.paper-two.example/a": WEB["https://www.paper-two.example/a"]}
+    assert check(FakeAI(found=web, check_person=evidence), web).failed == ""
 
 
 # --- finding people ---------------------------------------------------------------------------
