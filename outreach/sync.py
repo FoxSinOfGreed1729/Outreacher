@@ -209,7 +209,7 @@ def shortlist(db: Database, settings: Settings) -> None:
 
 
 def _org_key(name) -> str:
-    """Organisation name reduced for comparison ("Skyroot Aerospace Pvt. Ltd." -> "skyroot aerospace")."""
+    """Organisation name reduced for comparison ("Kite Aerospace Pvt. Ltd." -> "kite aerospace")."""
     import re
     text = re.sub(r"\(.*?\)", " ", (name or "").lower())
     text = re.sub(r"\b(pvt|private|ltd|limited|inc|llp|technologies|technology|tech)\b\.?", " ", text)

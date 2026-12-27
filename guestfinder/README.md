@@ -15,16 +15,10 @@ and [our story](../docs/our-story.md) explains how it got here.
 
 ## Set up (once)
 
-It shares the Claude key in `.env` and the Google sign-in with `outreach`, so there is nothing new
-to sign up for. In the project folder, with your virtual environment active:
+Follow the [main README](../README.md#set-it-up). It takes you from nothing to a working program.
 
-```bash
-git pull
-pip install -e .
-guests connect "<link to the Guest finder Sheet>"
-```
-
-No Sheet yet? Run `guests new-sheet` instead, then fill in its **About the show** tab, which the AI
+Already have a Guest finder Sheet? Connect it with `guests connect "<link to the Sheet>"`.
+No Sheet yet? Run `guests new-sheet`, then fill in its **About the show** tab, which the AI
 reads before every search, and the **Search brief** tab. If Google says the sign-in has expired, run `outreach login`.
 
 ### Brave Search (optional, half the price)
