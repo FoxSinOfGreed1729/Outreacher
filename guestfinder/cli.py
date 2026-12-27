@@ -29,7 +29,7 @@ from googleapiclient.errors import HttpError
 from outreach.config import Settings, load_settings
 from outreach.google_auth import LoginNeeded, get_credentials
 
-from .ai import RUPEES_PER_DOLLAR, AI, AIError, StopRun
+from .ai import RUPEES_PER_DOLLAR, YES_NO, AI, AIError, StopRun, record
 from .nichemap import map_niche
 from .pages import Reader
 from .research import Candidate, Person, Researcher, person_key
@@ -157,6 +157,8 @@ def _start(settings: Settings, sheet: TopicSheet, args, log: RunLog) -> Research
     """Connect to Claude and get ready to research."""
     ai = _ai(settings, args.limit)
     log.cost = lambda: ai.rupees
+    log.add("searching with", ai.engine)
+    print(f"Searching with {ai.engine}")
     return Researcher(ai, Reader(log=log), sheet.about_show(), log=log)
 
 
@@ -396,8 +398,10 @@ def _check(settings: Settings, sheet: TopicSheet) -> None:
     ai, reader = _ai(settings, 20), Reader()
     results = ai.search("ISRO scientists who left to start space companies")
     if not results:
-        raise AIError("Claude answered, but the web search returned nothing. Try again.")
-    print(f"Claude and web search: working. {len(results)} pages found")
+        raise AIError(f"{ai.engine} returned nothing. Try again.")
+    print(f"{ai.engine}: working. {len(results)} pages found")
+    ai.ask("check", "Answer the question.", "Is the sky blue?", record(yes=YES_NO), effort="low")
+    print("Claude: working")
     pages = [p for p in (reader.open(r.url) for r in results) if p]
     print(f"Opening pages: {len(pages)} of {len(results)} opened{_failures(reader)}")
     print(f"Cost of this check: about ₹{ai.rupees:.1f}")
@@ -454,7 +458,7 @@ class State:
 def _ai(settings: Settings, limit: float) -> AI:
     """Claude, with the prices and model from the settings."""
     return AI(settings.anthropic_api_key, settings.claude_model, settings.claude_input_price,
-              settings.claude_output_price, limit)
+              settings.claude_output_price, limit, settings.brave_api_key)
 
 
 def _row(person: Person) -> dict:

@@ -24,6 +24,19 @@ guests connect "<link to the Guest finder Sheet>"
 No Sheet yet? Run `guests new-sheet` instead, then fill in its **About the show** tab, which the AI
 reads before every search, and the **Search brief** tab. If Google says the sign-in has expired, run `outreach login`.
 
+### Brave Search (optional, half the price)
+
+Without anything extra, the program uses Claude's own web search. To use Brave Search instead, make a
+key at [api-dashboard.search.brave.com](https://api-dashboard.search.brave.com) and add this line to `.env`:
+
+```
+BRAVE_API_KEY=your-key
+```
+
+`guests check` then says "Brave Search: working". Brave's terms don't allow storing its results, so the
+Run log keeps each search and every page opened, but not the full list of results. Links to videos and
+LinkedIn in the deeper search still come from Claude's search. Remove the line to switch back.
+
 ## Use it
 
 1. **Test it first.** `guests check` tries the Sheet, Claude, the web search and opening pages, for a
@@ -79,11 +92,14 @@ reads before every search, and the **Search brief** tab. If Google says the sign
 
 Topics come from the web, not from the AI's memory. The program searches the niche about 12 ways,
 with at least two searches for each of your groups. It opens up to 20 pages, lists the real people they tell
-about, and groups those people into topics. Then it searches again for topics that are still thin.
+about, and groups those people into topics. Then it searches again for topics that are still thin, and for the
+best leads those pages mentioned.
 Plain code confirms that each person is really on the page. A topic needs at least two real people,
 unless it is the only one for a group in your brief.
 
-Each topic then gets its own 5 searches and up to 12 more pages. The three most promising people, out of
+Each topic then gets its own 5 searches and up to 12 more pages. From there it follows the trail: the AI
+notes the award lists, projects and colleagues those pages mention, searches the best 3 leads, opens up to
+6 more pages, and does that once more if they bring up new leads. The three most promising people, out of
 everyone found so far, are checked, and the winner is picked from those who are proven. If nobody is
 proven, it searches once more. A topic that still has no winner is left out.
 
@@ -97,7 +113,8 @@ confirms that sentence is really on the page. To be proven, a person needs:
 - a specific story, with every number and statement backed by those sentences (a wrong side detail is
   cut out; a wrong main fact fails the person),
 - to be the kind of person the topic covers,
-- to be alive, and a fit for the show.
+- to be alive: a separate search looks for news of their death,
+- to fit the show.
 
 They must also break none of the rules in your brief. A rule counts as broken only if a sentence on a
 page shows it. A "must" rule that no page confirms is listed under **Check first**, and counts against
@@ -113,12 +130,12 @@ The checks prove that a page says something, not that the page is right.
 ## Sites that block it
 
 Pages are opened from your computer. If a site's robots.txt or the site itself says no, the program
-leaves it alone and looks for the same person elsewhere. It never opens LinkedIn, YouTube or social
-sites; it only shows links to them from the search results. The end of each run says how many pages
+leaves it alone and looks for the same person elsewhere. It never opens job sites, LinkedIn, YouTube or
+social sites; it only shows links to them from the search results. The end of each run says how many pages
 opened.
 
 ## Cost
 
 Each run prints its cost and the steps that cost most. Web searches are the main cost, at about ₹1
-each. Reading is cheap: a page costs a few paise. These runs are not counted in `outreach status`.
-Prices are in `outreach/config.py`.
+each with Claude's search, or half that with Brave. Reading is cheap: a page costs a few paise. These
+runs are not counted in `outreach status`. Prices are in `outreach/config.py`.

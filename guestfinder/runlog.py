@@ -20,7 +20,8 @@ from pathlib import Path
 LOG_FOLDER = "guestfinder-logs"
 MOST = 4000  # characters in one cell
 SENT = "sent"  # a line with only this key marks that everything above it is in the Sheet
-_SECRETS = re.compile(r"sk-ant-[\w-]+|ya29\.[\w.-]+|AIza[\w-]{20,}|(?<=[?&]key=)[^&\s]+|(?<=Bearer )\S+")
+_SECRETS = re.compile(r"sk-ant-[\w-]+|ya29\.[\w.-]+|AIza[\w-]{20,}|\bBSA[\w-]{20,}|"
+                      r"(?<=[?&]key=)[^&\s]+|(?<=Bearer )\S+")
 
 
 class RunLog:

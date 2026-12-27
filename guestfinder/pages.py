@@ -3,7 +3,7 @@ Opens web pages from your computer and checks that a quote really is on the page
 
 A site that says no (in robots.txt, or by refusing the request) is left alone, and the
 program looks for the same fact on another site. LinkedIn, YouTube and social sites are
-never opened: their links are only shown to you as search results.
+never opened: their links are only shown to you as search results. Job sites are skipped.
 """
 
 from __future__ import annotations
@@ -26,7 +26,10 @@ AGENT = "GuestFinder"
 HEADERS = {"User-Agent": f"Mozilla/5.0 (X11; Linux x86_64) {AGENT}/1.0"}
 NEVER_OPEN = ("linkedin.com", "youtube.com", "youtu.be", "facebook.com", "instagram.com", "x.com",
               "twitter.com", "threads.net", "reddit.com", "quora.com", "pinterest.com",
-              "glassdoor.com", "glassdoor.co.in", "scribd.com")
+              "glassdoor.com", "glassdoor.co.in", "scribd.com",
+              # Job adverts, which a job title in a search brings up.
+              "naukri.com", "indeed.com", "foundit.in", "shine.com", "timesjobs.com", "ambitionbox.com",
+              "internshala.com", "jooble.org", "apna.co", "freejobalert.com", "sarkariresult.com")
 MAX_BYTES = 4_000_000
 MAX_TEXT = 40_000  # characters of a page the AI is shown, about 10,000 tokens
 
@@ -36,6 +39,8 @@ _PUBLISHED = [
     r'"datePublished"\s*:\s*"(\d{4}-\d\d-\d\d)',
     r'<time[^>]+datetime=["\'](\d{4}-\d\d-\d\d)',
 ]
+_DEATH = (r"\b(died|dies|dead|death|passe[sd] away|passing|demise|obituary|last rites|funeral|cremat\w+|"
+          r"killed|murdered|assassinated|condol\w+|mourn\w*|late)\b")
 # Words in a name that don't help to find the person on a page.
 _TITLES = {"dr", "mr", "ms", "mrs", "prof", "shri", "smt", "lt", "gen", "col", "maj", "capt",
            "brig", "cdr", "retd", "general", "colonel", "major", "captain", "brigadier",
@@ -61,6 +66,17 @@ class Page:
         words = name_words(name)
         ends = _spots([words[0], words[-1]], self.text) if len(words) > 1 else _spots(words, self.text)
         return bool(words) and bool(ends or "".join(words).lower() in _letters(self.text))
+
+    def mentions(self, words: str) -> bool:
+        """True if these words are on the page, whatever the punctuation."""
+        wanted = _letters(words)
+        return len(wanted) >= 4 and wanted in _letters(self.text)
+
+    def hints_at_death(self, name: str) -> bool:
+        """True if a word about dying is close to this person's full name, whoever it is about."""
+        return self.names(name) and any(
+            re.search(_DEATH, self.text[max(0, spot - 200):spot + 200], flags=re.I)
+            for spot in _name_spots(name, self.text))
 
     def about(self, name: str, width: int = 1000, limit: int = 12_000) -> str:
         """The parts of the page around this person's name. Empty if the name isn't there."""
@@ -110,7 +126,7 @@ class Reader:
     def _load(self, url: str) -> tuple[Page | None, str]:
         """Download and read a page. Returns (page, "") or (None, what went wrong)."""
         if not may_open(url):
-            return None, "social site"
+            return None, "social or job site"
         if not self._allowed(url):
             return None, "site asks programs to stay out"
         try:
@@ -166,7 +182,7 @@ class Reader:
 
 
 def may_open(url: str) -> bool:
-    """False for LinkedIn, YouTube, social sites and anything that isn't a web address."""
+    """False for LinkedIn, YouTube, social and job sites, and anything that isn't a web address."""
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     return parts.scheme in ("http", "https") and not any(

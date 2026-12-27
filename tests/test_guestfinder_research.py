@@ -17,7 +17,7 @@ import requests
 from guestfinder import cli
 from guestfinder.ai import AI, AIError, Result, StopRun
 from guestfinder.pages import Page, Reader, may_open, read_html, same_article
-from guestfinder.research import Candidate, Person, Researcher
+from guestfinder.research import Candidate, Person, Researcher, unique
 from guestfinder.runlog import LOG_FOLDER, RunLog, send_leftovers
 from guestfinder.sheet import BRIEF_FIELDS, BRIEF_TAB, LOG_TAB, MAP_TAB, OLD_TOPIC_FIELDS, RECORD_TAB, ShortlistSheet, TopicSheet
 from guestfinder.topics import find_topics
@@ -81,11 +81,14 @@ class FakeAI:
     def __init__(self, found=(), **answers):
         self.found, self.rupees, self.searches = [Result(u, "News") for u in found], 1.0, 0
         self.asked, self.queries, self.spent = [], [], Counter({"web searches": 0.5})
+        self.engine, self.keeps_results = "Claude's web search", True
         self.answers = {"plan": {"searches": ["bomb disposal officers"]},
                         "read page": lambda prompt: {"people": [
                             dict(name="Arun Desai", role="bomb disposal officer", story="scooter bomb",
                                  quote=STORY_1),
-                            dict(name="Made Up", role="hero", story="x", quote="Not on the page at all.")]},
+                            dict(name="Made Up", role="hero", story="x", quote="Not on the page at all.")],
+                            "leads": []},
+                        "check": {"yes": True},
                         "choose people": {"numbers": [1, 2, 9]},
                         "rank people": {"numbers": [2, 1]},
                         "write row": dict(who=["A retired Army bomb disposal officer."],
@@ -100,7 +103,7 @@ class FakeAI:
         answer = self.answers[step]
         return answer(prompt) if callable(answer) else answer
 
-    def search(self, query):
+    def search(self, query, links=False):
         self.queries.append(query)
         return self.found
 
@@ -294,7 +297,7 @@ def topic_ai(*groups, more=()):
     def read(prompt):
         real = [("Arun Desai", STORY_1), ("Anita Rao", ANITA)]
         return {"people": [dict(name=n, kind="k", story="s", quote=q) for n, q in real if q in prompt]
-                + [dict(name="Made Up", kind="k", story="s", quote="Nobody wrote this sentence.")]}
+                + [dict(name="Made Up", kind="k", story="s", quote="Nobody wrote this sentence.")], "leads": []}
     asks = [list(more), []]
     return FakeAI(plan_topics={"searches": [
         dict(group=1, search="ISRO founders"), dict(group=1, search="bomb disposal officers")]},
@@ -335,7 +338,7 @@ def test_thin_topics_are_searched_once_more():
     ai = topic_ai(group("A topic"), more=["PhD scholars defence research"])
     late = [Result("https://late.example/x", "News")]
     first = [Result(u, "News") for u in WEB]
-    ai.search = lambda q: ai.queries.append(q) or (late if "PhD" in q else first)
+    ai.search = lambda q, links=False: ai.queries.append(q) or (late if "PhD" in q else first)
     topics_from(ai, web={**WEB, "https://late.example/x": article(ANITA)})
     assert ai.queries == ["ISRO founders", "bomb disposal officers", "PhD scholars defence research"]
     prompts = [p for step, p in ai.asked if step == "group topics"]
@@ -539,7 +542,7 @@ def test_the_winner_is_the_best_proven_story_and_others_are_runners_up():
 
 
 def test_people_seen_while_finding_topics_are_considered_for_the_winner():
-    ai = FakeAI(found=WEB, check_person=evidence, read_page={"people": []}, choose_people={"numbers": [1]})
+    ai = FakeAI(found=WEB, check_person=evidence, read_page={"people": [], "leads": []}, choose_people={"numbers": [1]})
     known = [Candidate("Arun Desai", "officer", "bomb", ["https://paper-one.example/desai"])]
     proven, failed = researcher(ai).find_best(TOPIC, 1, 2, 1, set(), known=known)
     assert [p.name for p in proven] == ["Arun Desai"] and failed == []
@@ -677,7 +680,7 @@ def test_the_log_shows_what_a_run_did_and_did_not_do(program, finds):
         steps.setdefault(step, []).append(f"{what} | {result} | {details}")
     assert lines[0][0] == "START" and "version" in lines[0][2] and lines[-1][0] == "END"
     assert "groups: PhD scholars" in steps["brief"][0]
-    assert any("PhD scholars |" in s for s in steps["search"])  # the AI planned none for this group
+    assert any("PhD scholars India life story |" in s for s in steps["search"])  # the AI planned none for this group
     assert any("blocked.example/x | NOT OPENED" in s for s in steps["page"])
     assert any("DROPPED Made Up: name not on the page" in s for s in steps["names on a page"])
     assert any("Elsewhere | DROPPED: outside the groups" in s for s in steps["topic"])
@@ -712,3 +715,95 @@ def test_lines_that_could_not_be_sent_go_with_the_next_run(tmp_path, capsys):
     for _ in range(2):  # the second time there is nothing left to send
         send_leftovers(tmp_path, NS(add_log=sent.extend))
     assert [line["subject"] for line in sent] == ["a"]
+
+
+# --- Brave Search, the trail and the alive check --------------------------------------------------
+class BraveReply:
+    def __init__(self, status_code, body):
+        self.status_code, self.body = status_code, body
+
+    def json(self):
+        return self.body
+
+
+def brave(*replies):
+    replies, asked = list(replies), []
+
+    def get(url, **request):
+        asked.append(request)
+        return replies.pop(0)
+    claude = NS(messages=NS(create=lambda **_: pytest.fail("Claude was asked to search")))
+    return AI("key", "m", 0.1, 0.5, 500, "BSA-test", client=claude, get=get, pause=lambda _: None), asked
+
+
+def test_brave_searches_when_there_is_a_key():
+    busy = BraveReply(429, {"error": {"code": "RATE_LIMITED"}})
+    good = BraveReply(200, {"web": {"results": [
+        {"url": "https://a.example/x", "title": "Metro &amp; more", "description": "He recalls"},
+        {"url": "https://b.example/x", "title": "B", "description": None}]}})
+    ai, asked = brave(busy, good, BraveReply(200, {}))
+    assert ai.search("former metro chief recalls") == [
+        Result("https://a.example/x", "Metro & more", "He recalls"), Result("https://b.example/x", "B")]
+    assert asked[0]["params"]["country"] == "IN" and "BSA-test" not in str(asked[0]["params"])
+    assert ai.search("nothing at all") == []
+    assert ai.searches == 2 and ai.spent["web searches"] == pytest.approx(0.01)
+
+
+@pytest.mark.parametrize("status, code, words, stops", [
+    (422, "SUBSCRIPTION_TOKEN_INVALID", "BRAVE_API_KEY", True), (429, "QUOTA_LIMITED", "run out", True),
+    (422, "VALIDATION", "error 422", False)])
+def test_brave_problems_are_said_plainly(status, code, words, stops):
+    ai, asked = brave(BraveReply(status, {"error": {"code": code}}))
+    with pytest.raises(AIError, match=words) as problem:
+        ai.search("x")
+    assert isinstance(problem.value, StopRun) == stops and len(asked) == 1
+
+
+def test_brave_result_lists_are_not_stored():
+    log = RunLog()
+    ai = FakeAI(found=WEB)
+    ai.keeps_results = False
+    work = Researcher(ai, Reader(get=FakeWeb(WEB), log=log), {}, say=lambda _: None, log=log)
+    work.search("one")
+    work.picked("two", ai.found, ai.found[:1])
+    assert "example" not in str(log.lines) and "2 results" in str(log.lines)
+
+
+def test_the_trail_is_followed_until_it_goes_cold():
+    listing = "The Shaurya Bravery List named its winners in Pune on a rainy Monday evening."
+    web = {"https://news.example/list": article(listing), **WEB}
+    leads = [dict(lead="Shaurya Bravery List", why="names winners"), dict(lead="Imaginary Award", why="x")]
+
+    def read(prompt):
+        people = [dict(name="Arun Desai", role="officer", story="bomb", quote=STORY_1)] if STORY_1 in prompt else []
+        return {"people": people, "leads": leads if listing in prompt else []}
+    ai = FakeAI(check_person=evidence, read_page=read, follow_trail={"searches": ["Shaurya Bravery List winners"]})
+    ai.search = lambda q, links=False: ai.queries.append(q) or [
+        Result(u, "News") for u in (web if "Shaurya" in q or "Desai" in q else ["https://news.example/list"])]
+    proven, _ = researcher(ai, web).find_best(TOPIC, 1, 1, 3, set())
+    assert [p.name for p in proven] == ["Arun Desai"]
+    asked = [p for step, p in ai.asked if step == "follow trail"]
+    # The pages from the second step had no leads, so the trail ends there.
+    assert len(asked) == 1 and "Shaurya Bravery List: names winners" in asked[0] and "Imaginary" not in asked[0]
+
+
+@pytest.mark.parametrize("died, quote, failed, warned", [
+    (True, "Major Arun Desai passed away in Pune in July.", True, False),
+    (True, "He is no longer with us, said the family.", False, True),
+    (False, "", False, False)])
+def test_someone_who_has_died_is_left_out(died, quote, failed, warned):
+    news = "https://news.example/tribute"
+    web = {**WEB, news: article("Major Arun Desai passed away in Pune in July.")}
+    ai = FakeAI(check_person=evidence, alive=dict(died=died, page=1, quote=quote))
+    ai.search = lambda q, links=False: [Result(u, "News") for u in ([news] if "passed away" in q else WEB)]
+    person = check(ai, web)
+    assert ("they have died" in person.failed) == failed
+    assert any("Confirm they are alive" in c for c in person.check_first) == warned
+
+
+def test_reprints_of_one_story_count_as_one_result():
+    same = "Mumbai engineer wins national highway award for bridge work"
+    results = [Result("https://a.example/1", same), Result("https://b.example/2", same + " | Times"),
+               Result("https://c.example/3", "Retired engineer looks back on the Konkan railway tunnels")]
+    assert [r.url for r in unique(results)] == ["https://a.example/1", "https://c.example/3"]
+    assert not may_open("https://www.naukri.com/chief-engineer-jobs")
